@@ -93,7 +93,10 @@ class AcademicYear(Base):
 
 class Semester(Base):
     __tablename__ = "Semesters"
-    __table_args__ = (UniqueConstraint("academic_year_id", "number", name="UQ_Semesters_Year_Number"),)
+    __table_args__ = (
+        UniqueConstraint("academic_year_id", "number", name="UQ_Semesters_Year_Number"),
+        CheckConstraint("number IN (1, 2)", name="CK_Semesters_Number"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     academic_year_id: Mapped[int] = mapped_column(ForeignKey("AcademicYears.id"), nullable=False)
