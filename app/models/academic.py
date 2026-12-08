@@ -50,3 +50,20 @@ class GradeHistory(Base):
     changed_by: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
     changed_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+
+class AcademicAlert(Base):
+    __tablename__ = "AcademicAlerts"
+    __table_args__ = (
+        CheckConstraint("severity IN ('INFO', 'WARNING')", name="CK_AcademicAlerts_Severity"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
+    semester_id: Mapped[int | None] = mapped_column(ForeignKey("Semesters.id"), nullable=True)
+    alert_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    message: Mapped[str] = mapped_column(String(500), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), default="INFO", nullable=False)
+    is_read: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
