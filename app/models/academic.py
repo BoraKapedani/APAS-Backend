@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -6,9 +6,7 @@ from app.db.base import Base
 
 class Enrollment(Base):
     __tablename__ = "Enrollments"
-    __table_args__ = (
-        UniqueConstraint("student_id", "course_id", "semester_id", name="UQ_Enrollments_Student_Course_Semester"),
-    )
+    __table_args__ = (UniqueConstraint("student_id", "course_id", "semester_id", name="UQ_Enrollments_Student_Course_Semester"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
@@ -18,9 +16,7 @@ class Enrollment(Base):
 
 class CourseAssignment(Base):
     __tablename__ = "CourseAssignments"
-    __table_args__ = (
-        UniqueConstraint("professor_id", "course_id", "semester_id", name="UQ_CourseAssignments_Professor_Course_Semester"),
-    )
+    __table_args__ = (UniqueConstraint("professor_id", "course_id", "semester_id", name="UQ_CourseAssignments_Professor_Course_Semester"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     professor_id: Mapped[int] = mapped_column(ForeignKey("Professors.id"), nullable=False)
@@ -51,4 +47,4 @@ class GradeHistory(Base):
     new_value: Mapped[int] = mapped_column(Integer, nullable=False)
     changed_by: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
     changed_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    reason: Mapped[str | None] = mapped_column(Numeric(10, 2), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
