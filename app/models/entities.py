@@ -69,8 +69,6 @@ class Professor(Base):
 
 class Course(Base):
     __tablename__ = "Courses"
-    __table_args__ = (UniqueConstraint("program_id", "code", name="UQ_Courses_Program_Code"),)
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
     code: Mapped[str] = mapped_column(String(25), nullable=False)
