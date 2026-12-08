@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,7 +37,7 @@ class Grade(Base):
     enrollment_id: Mapped[int] = mapped_column(ForeignKey("Enrollments.id"), nullable=False)
     value: Mapped[int] = mapped_column(Integer, nullable=False)
     recorded_by: Mapped[int] = mapped_column(ForeignKey("Professors.id"), nullable=False)
-    recorded_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
 
 class GradeHistory(Base):
