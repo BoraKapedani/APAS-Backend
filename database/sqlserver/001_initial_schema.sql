@@ -183,6 +183,23 @@ BEGIN
     );
 END;
 
+IF OBJECT_ID(N'dbo.AcademicAlerts', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.AcademicAlerts (
+        id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_AcademicAlerts PRIMARY KEY,
+        student_id INT NOT NULL,
+        semester_id INT NULL,
+        alert_type NVARCHAR(40) NOT NULL,
+        message NVARCHAR(500) NOT NULL,
+        severity NVARCHAR(20) NOT NULL CONSTRAINT DF_AcademicAlerts_Severity DEFAULT (N'INFO'),
+        is_read BIT NOT NULL CONSTRAINT DF_AcademicAlerts_IsRead DEFAULT (0),
+        created_at DATETIME2 NOT NULL CONSTRAINT DF_AcademicAlerts_CreatedAt DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT CK_AcademicAlerts_Severity CHECK (severity IN (N'INFO', N'WARNING')),
+        CONSTRAINT FK_AcademicAlerts_Students FOREIGN KEY (student_id) REFERENCES dbo.Students(id),
+        CONSTRAINT FK_AcademicAlerts_Semesters FOREIGN KEY (semester_id) REFERENCES dbo.Semesters(id)
+    );
+END;
+
 -- Seed only role names. No user accounts or default passwords are created.
 IF NOT EXISTS (SELECT 1 FROM dbo.Roles WHERE name = N'Administrator')
     INSERT INTO dbo.Roles (name) VALUES (N'Administrator');
