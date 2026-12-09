@@ -12,6 +12,8 @@ from app.schemas.academic import (
     AcademicSummaryResponse,
     SemesterPerformanceItem,
     SemesterPerformanceResponse,
+    StudentEnrollmentsResponse,
+    StudentEnrollmentItem,
 )
 
 router = APIRouter(prefix="/students", tags=["Academic Analytics"])
@@ -121,4 +123,63 @@ def get_my_semester_performance(
         student_id=student.id,
         student_number=student.student_number,
         semesters=semester_items,
+    )
+
+
+
+@router.get("/me/enrollments", response_model=StudentEnrollmentsResponse)
+def get_my_enrollments(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    rows = db.execute(
+        select(
+            Enrollment.id,
+            Course.id,
+            Course.code,
+            Course.name,
+            Course.credits,
+            AcademicYear.label,
+            Semester.number,
+            Grade.value,
+        )
+        .join(Course, Course.id == Enrollment.course_id)
+        .join(Semester, Semester.id == Enrollment.semester_id)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .outerjoin(Grade, Grade.enrollment_id == Enrollment.id)
+        .where(Enrollment.student_id == student.id)
+        .order_by(AcademicYear.label.desc(), Semester.number, Course.name)
+    ).all()
+
+    enrollments = []
+    for enrollment_id, course_id, code, name, credits, year, semester, grade in rows:
+        if grade is None:
+            status = "Në pritje"
+        elif grade >= 5:
+            status = "Kaluar"
+        else:
+            status = "Pa kaluar"
+
+        enrollments.append(
+            StudentEnrollmentItem(
+                enrollment_id=enrollment_id,
+                course_id=course_id,
+                course_code=code,
+                course_name=name,
+                credits=credits,
+                academic_year=year,
+                semester_number=semester,
+                grade=grade,
+                status=status,
+            )
+        )
+
+    return StudentEnrollmentsResponse(
+        student_id=student.id,
+        student_number=student.student_number,
+        enrollments=enrollments,
     )
