@@ -51,7 +51,9 @@ def get_department_dashboard(
             Student.id,
             Student.student_number,
             User.full_name,
+            StudyProgram.id,
             StudyProgram.name,
+            StudyProgram.degree_level,
             Enrollment.id,
             Course.credits,
             Grade.value,
@@ -77,7 +79,8 @@ def get_department_dashboard(
 
     students = {}
     semester_stats = {}
-    for student_id, student_number, full_name, program_name, enrollment_id, credits, grade, semester_number, year_label in rows:
+    program_stats = {}
+    for student_id, student_number, full_name, program_id_value, program_name, degree_level, enrollment_id, credits, grade, semester_number, year_label in rows:
         item = students.setdefault(student_id, {
             "student_id": student_id,
             "student_number": student_number,
@@ -93,10 +96,18 @@ def get_department_dashboard(
         })
         if enrollment_id is not None:
             item["total_courses"] += 1
+            program = program_stats.setdefault(program_id_value, {"program_id": program_id_value, "program_name": program_name, "degree_level": degree_level, "student_ids": set(), "enrollment_count": 0, "graded_courses": 0, "passed_courses": 0, "graded_credits": 0, "weighted_points": 0})
+            program["student_ids"].add(student_id)
+            program["enrollment_count"] += 1
             period_key = (year_label, semester_number)
             period = semester_stats.setdefault(period_key, {"academic_year": year_label, "semester_number": semester_number, "enrollment_count": 0, "graded_courses": 0, "passed_courses": 0, "graded_credits": 0, "weighted_points": 0})
             period["enrollment_count"] += 1
         if grade is not None:
+            program["graded_courses"] += 1
+            program["graded_credits"] += credits or 0
+            program["weighted_points"] += (credits or 0) * grade
+            if grade >= 5:
+                program["passed_courses"] += 1
             period["graded_courses"] += 1
             period["graded_credits"] += credits or 0
             period["weighted_points"] += (credits or 0) * grade
@@ -153,6 +164,21 @@ def get_department_dashboard(
         "failed_courses": graded_total - passed_total,
         "department_average": weighted_average,
         "pass_rate": round(passed_total / graded_total * 100, 1) if graded_total else None,
+        "program_performance": [
+            {
+                "program_id": item["program_id"],
+                "program_name": item["program_name"],
+                "degree_level": item["degree_level"],
+                "student_count": len(item["student_ids"]),
+                "enrollment_count": item["enrollment_count"],
+                "graded_courses": item["graded_courses"],
+                "passed_courses": item["passed_courses"],
+                "failed_courses": item["graded_courses"] - item["passed_courses"],
+                "weighted_average": round(item["weighted_points"] / item["graded_credits"], 2) if item["graded_credits"] else None,
+                "pass_rate": round(item["passed_courses"] / item["graded_courses"] * 100, 1) if item["graded_courses"] else None,
+            }
+            for item in sorted(program_stats.values(), key=lambda value: value["program_name"])
+        ],
         "semester_performance": [
             {
                 "academic_year": period["academic_year"],
