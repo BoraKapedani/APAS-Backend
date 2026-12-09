@@ -101,3 +101,11 @@ class Semester(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     academic_year_id: Mapped[int] = mapped_column(ForeignKey("AcademicYears.id"), nullable=False)
     number: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class AcademicDirector(Base):
+    __tablename__ = "AcademicDirectors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), unique=True, nullable=False)
+    department_id: Mapped[int] = mapped_column(ForeignKey("Departments.id"), nullable=False)
