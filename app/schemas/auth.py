@@ -1,14 +1,12 @@
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel
 
 
 class UserResponse(BaseModel):
     id: int
     full_name: str
-    email: EmailStr
+    email: str
     role: str
     is_active: bool
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class TokenResponse(BaseModel):
