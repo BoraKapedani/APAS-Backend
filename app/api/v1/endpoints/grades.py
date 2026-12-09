@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import get_current_user, require_roles
 from app.db.session import get_db
 from app.models.academic import CourseAssignment, Enrollment, Grade, GradeHistory
-from app.models.entities import Course, Professor, Role, Semester, Student, User
+from app.models.entities import AcademicYear, Course, Professor, Role, Semester, Student, User
 from app.schemas.grades import GradeCreate, GradeResponse, GradeUpdate
 
 router = APIRouter(prefix="/grades", tags=["Grades"])
@@ -181,3 +181,77 @@ def update_grade(
 
     row = db.execute(_grade_query().where(Grade.id == grade.id)).one()
     return _to_response(row)
+
+
+@router.get("/professors/me/assignments")
+def list_my_course_assignments(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Professor")),
+):
+    professor = db.scalar(select(Professor).where(Professor.user_id == current_user.id))
+    if professor is None:
+        raise HTTPException(status_code=404, detail="Professor profile not found.")
+
+    assignments = db.execute(
+        select(CourseAssignment, Course, Semester, AcademicYear)
+        .join(Course, Course.id == CourseAssignment.course_id)
+        .join(Semester, Semester.id == CourseAssignment.semester_id)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .where(CourseAssignment.professor_id == professor.id)
+        .order_by(AcademicYear.label.desc(), Semester.number, Course.name)
+    ).all()
+
+    result = []
+    for assignment, course, semester, academic_year in assignments:
+        student_rows = db.execute(
+            select(
+                Enrollment.id,
+                Student.id,
+                User.full_name,
+                Student.student_number,
+                Grade.id,
+                Grade.value,
+                Grade.recorded_at,
+            )
+            .join(Student, Student.id == Enrollment.student_id)
+            .join(User, User.id == Student.user_id)
+            .outerjoin(Grade, Grade.enrollment_id == Enrollment.id)
+            .where(
+                Enrollment.course_id == course.id,
+                Enrollment.semester_id == semester.id,
+            )
+            .order_by(User.full_name)
+        ).all()
+
+        result.append({
+            "assignment_id": assignment.id,
+            "course_id": course.id,
+            "course_code": course.code,
+            "course_name": course.name,
+            "credits": course.credits,
+            "semester_id": semester.id,
+            "semester_number": semester.number,
+            "academic_year": academic_year.label,
+            "students": [
+                {
+                    "enrollment_id": enrollment_id,
+                    "student_id": student_id,
+                    "student_name": student_name,
+                    "student_number": student_number,
+                    "grade_id": grade_id,
+                    "grade": grade_value,
+                    "recorded_at": recorded_at,
+                }
+                for (
+                    enrollment_id,
+                    student_id,
+                    student_name,
+                    student_number,
+                    grade_id,
+                    grade_value,
+                    recorded_at,
+                ) in student_rows
+            ],
+        })
+
+    return result
