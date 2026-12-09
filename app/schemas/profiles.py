@@ -1,0 +1,35 @@
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StudentCreate(BaseModel):
+    user_id: int = Field(gt=0)
+    program_id: int = Field(gt=0)
+    student_number: str = Field(min_length=1, max_length=30)
+    enrollment_year: int = Field(ge=1900, le=2100)
+
+
+class StudentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    full_name: str
+    email: str
+    program_id: int
+    student_number: str
+    enrollment_year: int
+
+
+class ProfessorCreate(BaseModel):
+    user_id: int = Field(gt=0)
+    department_id: int = Field(gt=0)
+
+
+class ProfessorResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    full_name: str
+    email: str
+    department_id: int
