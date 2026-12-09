@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
-from app.models.entities import AcademicYear, Course, Semester, User
+from app.models.entities import AcademicYear, Course, Department, Semester, StudyProgram, User
 from app.schemas.catalog import CourseCatalogItem, SemesterCatalogItem
 
 router = APIRouter(tags=["Academic Catalog"])
@@ -52,4 +52,40 @@ def list_semesters(
             is_current=year.is_current,
         )
         for semester, year in rows
+    ]
+
+
+@router.get("/programs")
+def list_study_programs(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("Administrator")),
+):
+    rows = db.execute(
+        select(StudyProgram, Department)
+        .join(Department, StudyProgram.department_id == Department.id)
+        .order_by(Department.name, StudyProgram.name)
+    ).all()
+    return [
+        {
+            "id": program.id,
+            "name": program.name,
+            "degree_level": program.degree_level,
+            "department_id": department.id,
+            "department_name": department.name,
+        }
+        for program, department in rows
+    ]
+
+
+@router.get("/departments")
+def list_departments(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("Administrator")),
+):
+    departments = db.scalars(
+        select(Department).order_by(Department.name)
+    ).all()
+    return [
+        {"id": item.id, "name": item.name, "faculty_id": item.faculty_id}
+        for item in departments
     ]
