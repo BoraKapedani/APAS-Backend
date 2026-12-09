@@ -102,18 +102,11 @@ def list_enrollments(
         )
         query = query.where(assigned.exists())
     elif role.name == "AcademicDirector":
-        professor_department = db.scalar(
-            select(Professor.department_id).where(Professor.user_id == current_user.id)
+        # Fail closed until a dedicated director-to-department assignment exists.
+        raise HTTPException(
+            status_code=403,
+            detail="Academic Director department scope is not configured yet.",
         )
-        # Academic directors are scoped through their own academic profile.
-        if professor_department is None:
-            raise HTTPException(
-                status_code=403,
-                detail="Academic Director must have a department-linked profile.",
-            )
-        query = query.join(
-            Department, Department.id == StudyProgram.department_id
-        ).where(Department.id == professor_department)
     elif role.name != "Administrator":
         raise HTTPException(status_code=403, detail="You do not have permission to view enrollments.")
 
