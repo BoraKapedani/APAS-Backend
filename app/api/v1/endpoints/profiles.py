@@ -5,12 +5,13 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
-from app.models.entities import Department, Professor, Role, Student, StudyProgram, User
+from app.models.entities import Department, Faculty, Professor, Role, Student, StudyProgram, User
 from app.schemas.profiles import (
     ProfessorCreate,
     ProfessorResponse,
     StudentCreate,
     StudentResponse,
+    StudentProfileMeResponse,
 )
 
 router = APIRouter(tags=["Academic Profiles"])
@@ -144,4 +145,35 @@ def create_professor(
         full_name=user.full_name,
         email=user.email,
         department_id=professor.department_id,
+    )
+
+
+
+@router.get("/students/me/profile", response_model=StudentProfileMeResponse)
+def get_my_student_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    row = db.execute(
+        select(Student, StudyProgram, Department, Faculty)
+        .join(StudyProgram, StudyProgram.id == Student.program_id)
+        .join(Department, Department.id == StudyProgram.department_id)
+        .join(Faculty, Faculty.id == Department.faculty_id)
+        .where(Student.user_id == current_user.id)
+    ).first()
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    student, program, department, faculty = row
+    return StudentProfileMeResponse(
+        id=student.id,
+        full_name=current_user.full_name,
+        email=current_user.email,
+        student_number=student.student_number,
+        enrollment_year=student.enrollment_year,
+        program_name=program.name,
+        degree_level=program.degree_level,
+        department_name=department.name,
+        faculty_name=faculty.name,
     )
