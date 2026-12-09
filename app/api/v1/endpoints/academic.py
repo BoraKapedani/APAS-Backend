@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -5,8 +7,12 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import Enrollment, Grade
-from app.models.entities import Course, Student, User
-from app.schemas.academic import AcademicSummaryResponse
+from app.models.entities import AcademicYear, Course, Semester, Student, User
+from app.schemas.academic import (
+    AcademicSummaryResponse,
+    SemesterPerformanceItem,
+    SemesterPerformanceResponse,
+)
 
 router = APIRouter(prefix="/students", tags=["Academic Analytics"])
 
@@ -48,4 +54,71 @@ def get_my_academic_summary(
         graded_credits=graded_credits,
         earned_credits=earned_credits,
         weighted_average=weighted_average,
+    )
+
+
+@router.get("/me/semester-performance", response_model=SemesterPerformanceResponse)
+def get_my_semester_performance(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    rows = db.execute(
+        select(
+            AcademicYear.label,
+            Semester.number,
+            Course.credits,
+            Grade.value,
+        )
+        .join(Semester, Semester.academic_year_id == AcademicYear.id)
+        .join(Enrollment, Enrollment.semester_id == Semester.id)
+        .join(Course, Course.id == Enrollment.course_id)
+        .outerjoin(Grade, Grade.enrollment_id == Enrollment.id)
+        .where(Enrollment.student_id == student.id)
+        .order_by(AcademicYear.label, Semester.number, Course.name)
+    ).all()
+
+    grouped = defaultdict(list)
+    for year_label, semester_number, credits, grade_value in rows:
+        grouped[(year_label, semester_number)].append((credits, grade_value))
+
+    semester_items = []
+    for (year_label, semester_number), semester_rows in sorted(grouped.items()):
+        graded_rows = [
+            (credits, grade_value)
+            for credits, grade_value in semester_rows
+            if grade_value is not None
+        ]
+        graded_credits = sum(credits for credits, _ in graded_rows)
+        weighted_points = sum(
+            credits * grade_value for credits, grade_value in graded_rows
+        )
+        earned_credits = sum(
+            credits for credits, grade_value in graded_rows if grade_value >= 5
+        )
+
+        semester_items.append(
+            SemesterPerformanceItem(
+                academic_year=year_label,
+                semester_number=semester_number,
+                total_courses=len(semester_rows),
+                graded_courses=len(graded_rows),
+                ungraded_courses=len(semester_rows) - len(graded_rows),
+                graded_credits=graded_credits,
+                earned_credits=earned_credits,
+                weighted_average=(
+                    round(weighted_points / graded_credits, 2)
+                    if graded_credits > 0
+                    else None
+                ),
+            )
+        )
+
+    return SemesterPerformanceResponse(
+        student_id=student.id,
+        student_number=student.student_number,
+        semesters=semester_items,
     )
