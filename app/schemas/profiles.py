@@ -33,3 +33,15 @@ class ProfessorResponse(BaseModel):
     full_name: str
     email: str
     department_id: int
+
+
+class StudentProfileMeResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    student_number: str
+    enrollment_year: int
+    program_name: str
+    degree_level: str
+    department_name: str
+    faculty_name: str
