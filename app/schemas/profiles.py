@@ -45,3 +45,13 @@ class StudentProfileMeResponse(BaseModel):
     degree_level: str
     department_name: str
     faculty_name: str
+
+
+class StudentUpdate(BaseModel):
+    program_id: int = Field(gt=0)
+    student_number: str = Field(min_length=1, max_length=30)
+    enrollment_year: int = Field(ge=1900, le=2100)
+
+
+class ProfessorUpdate(BaseModel):
+    department_id: int = Field(gt=0)
