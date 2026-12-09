@@ -1,13 +1,11 @@
-from collections import defaultdict
-
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import Enrollment, Grade
-from app.models.entities import AcademicDirector, Course, Department, StudyProgram, Student, User
+from app.models.entities import AcademicDirector, AcademicYear, Course, Department, Semester, StudyProgram, Student, User
 
 router = APIRouter(prefix="/academic-director", tags=["Academic Director"])
 
@@ -16,6 +14,9 @@ router = APIRouter(prefix="/academic-director", tags=["Academic Director"])
 def get_department_dashboard(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("AcademicDirector")),
+    academic_year_id: int | None = Query(default=None, gt=0),
+    semester_id: int | None = Query(default=None, gt=0),
+    program_id: int | None = Query(default=None, gt=0),
 ):
     director = db.scalar(
         select(AcademicDirector).where(AcademicDirector.user_id == current_user.id)
@@ -30,7 +31,22 @@ def get_department_dashboard(
     if department is None:
         raise HTTPException(status_code=404, detail="Assigned department not found.")
 
-    rows = db.execute(
+    department_programs = db.scalars(
+        select(StudyProgram).where(StudyProgram.department_id == director.department_id).order_by(StudyProgram.name)
+    ).all()
+    allowed_program_ids = {program.id for program in department_programs}
+    if program_id is not None and program_id not in allowed_program_ids:
+        raise HTTPException(status_code=403, detail="Selected program is outside your department.")
+    if academic_year_id is not None and db.get(AcademicYear, academic_year_id) is None:
+        raise HTTPException(status_code=404, detail="Academic year not found.")
+    if semester_id is not None:
+        selected_semester = db.get(Semester, semester_id)
+        if selected_semester is None:
+            raise HTTPException(status_code=404, detail="Semester not found.")
+        if academic_year_id is not None and selected_semester.academic_year_id != academic_year_id:
+            raise HTTPException(status_code=422, detail="Semester does not belong to selected academic year.")
+
+    rows_query = (
         select(
             Student.id,
             Student.student_number,
@@ -45,9 +61,16 @@ def get_department_dashboard(
         .outerjoin(Enrollment, Enrollment.student_id == Student.id)
         .outerjoin(Course, Course.id == Enrollment.course_id)
         .outerjoin(Grade, Grade.enrollment_id == Enrollment.id)
+        .outerjoin(Semester, Semester.id == Enrollment.semester_id)
         .where(StudyProgram.department_id == director.department_id)
-        .order_by(User.full_name, Course.name)
-    ).all()
+    )
+    if program_id is not None:
+        rows_query = rows_query.where(Student.program_id == program_id)
+    if semester_id is not None:
+        rows_query = rows_query.where(Enrollment.semester_id == semester_id)
+    elif academic_year_id is not None:
+        rows_query = rows_query.where(Semester.academic_year_id == academic_year_id)
+    rows = db.execute(rows_query.order_by(User.full_name, Course.name)).all()
 
     students = {}
     for student_id, student_number, full_name, program_name, enrollment_id, credits, grade in rows:
@@ -105,6 +128,11 @@ def get_department_dashboard(
 
     return {
         "department_id": department.id,
+        "filters": {
+            "academic_years": [{"id": year.id, "label": year.label, "is_current": year.is_current} for year in db.scalars(select(AcademicYear).order_by(AcademicYear.label.desc())).all()],
+            "semesters": [{"id": sem.id, "number": sem.number, "academic_year_id": sem.academic_year_id, "academic_year": year.label} for sem, year in db.execute(select(Semester, AcademicYear).join(AcademicYear, AcademicYear.id == Semester.academic_year_id).order_by(AcademicYear.label.desc(), Semester.number)).all()],
+            "programs": [{"id": p.id, "name": p.name, "degree_level": p.degree_level} for p in department_programs],
+        },
         "department_name": department.name,
         "student_count": len(student_items),
         "enrollment_count": course_total,
