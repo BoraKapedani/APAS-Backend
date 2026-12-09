@@ -63,9 +63,7 @@ def list_grades(
         student = db.scalar(select(Student).where(Student.user_id == current_user.id))
         if student is None:
             raise HTTPException(status_code=404, detail="Student profile not found.")
-        query = query.join(Enrollment, Grade.enrollment_id == Enrollment.id).where(
-            Enrollment.student_id == student.id
-        )
+        query = query.where(Enrollment.student_id == student.id)
     elif role.name == "Professor":
         professor = db.scalar(select(Professor).where(Professor.user_id == current_user.id))
         if professor is None:
