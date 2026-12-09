@@ -55,3 +55,22 @@ class StudentUpdate(BaseModel):
 
 class ProfessorUpdate(BaseModel):
     department_id: int = Field(gt=0)
+
+
+class AcademicDirectorCreate(BaseModel):
+    user_id: int = Field(gt=0)
+    department_id: int = Field(gt=0)
+
+
+class AcademicDirectorResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    full_name: str
+    email: str
+    department_id: int
+
+
+class AcademicDirectorUpdate(BaseModel):
+    department_id: int = Field(gt=0)
