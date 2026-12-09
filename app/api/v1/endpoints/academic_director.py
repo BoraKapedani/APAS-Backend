@@ -80,6 +80,7 @@ def get_department_dashboard(
     students = {}
     semester_stats = {}
     program_stats = {}
+    semester_program_stats = {}
     for student_id, student_number, full_name, program_id_value, program_name, degree_level, enrollment_id, credits, grade, semester_number, year_label in rows:
         item = students.setdefault(student_id, {
             "student_id": student_id,
@@ -102,12 +103,20 @@ def get_department_dashboard(
             period_key = (year_label, semester_number)
             period = semester_stats.setdefault(period_key, {"academic_year": year_label, "semester_number": semester_number, "enrollment_count": 0, "graded_courses": 0, "passed_courses": 0, "graded_credits": 0, "weighted_points": 0})
             period["enrollment_count"] += 1
+            semester_program_key = (year_label, semester_number, program_id_value)
+            semester_program = semester_program_stats.setdefault(semester_program_key, {"academic_year": year_label, "semester_number": semester_number, "program_id": program_id_value, "program_name": program_name, "enrollment_count": 0, "graded_courses": 0, "passed_courses": 0, "graded_credits": 0, "weighted_points": 0})
+            semester_program["enrollment_count"] += 1
         if grade is not None:
             program["graded_courses"] += 1
             program["graded_credits"] += credits or 0
             program["weighted_points"] += (credits or 0) * grade
             if grade >= 5:
                 program["passed_courses"] += 1
+            semester_program["graded_courses"] += 1
+            semester_program["graded_credits"] += credits or 0
+            semester_program["weighted_points"] += (credits or 0) * grade
+            if grade >= 5:
+                semester_program["passed_courses"] += 1
             period["graded_courses"] += 1
             period["graded_credits"] += credits or 0
             period["weighted_points"] += (credits or 0) * grade
@@ -178,6 +187,21 @@ def get_department_dashboard(
                 "pass_rate": round(item["passed_courses"] / item["graded_courses"] * 100, 1) if item["graded_courses"] else None,
             }
             for item in sorted(program_stats.values(), key=lambda value: value["program_name"])
+        ],
+        "semester_program_performance": [
+            {
+                "academic_year": item["academic_year"],
+                "semester_number": item["semester_number"],
+                "program_id": item["program_id"],
+                "program_name": item["program_name"],
+                "enrollment_count": item["enrollment_count"],
+                "graded_courses": item["graded_courses"],
+                "passed_courses": item["passed_courses"],
+                "failed_courses": item["graded_courses"] - item["passed_courses"],
+                "weighted_average": round(item["weighted_points"] / item["graded_credits"], 2) if item["graded_credits"] else None,
+                "pass_rate": round(item["passed_courses"] / item["graded_courses"] * 100, 1) if item["graded_courses"] else None,
+            }
+            for item in sorted(semester_program_stats.values(), key=lambda value: (value["academic_year"] or "", value["semester_number"] or 0, value["program_name"]))
         ],
         "semester_performance": [
             {
