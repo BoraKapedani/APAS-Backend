@@ -149,6 +149,59 @@ def create_professor(
 
 
 
+@router.put("/students/{student_id}", response_model=StudentResponse)
+def update_student(
+    student_id: int,
+    payload: StudentUpdate,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("Administrator")),
+):
+    student = db.get(Student, student_id)
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+    if db.get(StudyProgram, payload.program_id) is None:
+        raise HTTPException(status_code=404, detail="Study program not found.")
+    student.program_id = payload.program_id
+    student.student_number = payload.student_number.strip()
+    student.enrollment_year = payload.enrollment_year
+    if not student.student_number:
+        raise HTTPException(status_code=422, detail="Student number is required.")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A student with this student number already exists.")
+    db.refresh(student)
+    user = db.get(User, student.user_id)
+    return StudentResponse(
+        id=student.id, user_id=user.id, full_name=user.full_name, email=user.email,
+        program_id=student.program_id, student_number=student.student_number,
+        enrollment_year=student.enrollment_year,
+    )
+
+
+@router.put("/professors/{professor_id}", response_model=ProfessorResponse)
+def update_professor(
+    professor_id: int,
+    payload: ProfessorUpdate,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("Administrator")),
+):
+    professor = db.get(Professor, professor_id)
+    if professor is None:
+        raise HTTPException(status_code=404, detail="Professor profile not found.")
+    if db.get(Department, payload.department_id) is None:
+        raise HTTPException(status_code=404, detail="Department not found.")
+    professor.department_id = payload.department_id
+    db.commit()
+    db.refresh(professor)
+    user = db.get(User, professor.user_id)
+    return ProfessorResponse(
+        id=professor.id, user_id=user.id, full_name=user.full_name, email=user.email,
+        department_id=professor.department_id,
+    )
+
+
 @router.get("/students/me/profile", response_model=StudentProfileMeResponse)
 def get_my_student_profile(
     db: Session = Depends(get_db),
