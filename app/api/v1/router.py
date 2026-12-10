@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import academic, academic_director, auth, catalog, enrollments, grades, profiles, users
+from app.api.v1.endpoints import academic, academic_director, announcements, auth, catalog, enrollments, grades, profiles, users
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
@@ -12,3 +12,4 @@ api_router.include_router(enrollments.router)
 api_router.include_router(catalog.router)
 
 api_router.include_router(academic_director.router)
+api_router.include_router(announcements.router)
