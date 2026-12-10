@@ -17,6 +17,7 @@ from app.schemas.profiles import (
     ProfessorResponse,
     ProfessorUpdate,
     StudentCreate,
+    StudentAvatarUpdate,
     StudentResponse,
     StudentUpdate,
     StudentProfileMeResponse,
@@ -255,7 +256,30 @@ def get_my_student_profile(
         profile_photo_url=(
             f"/api/v1/students/me/profile/photo" if student.profile_photo_path else None
         ),
+        profile_avatar_key=student.profile_avatar_key,
     )
+
+
+@router.put("/students/me/profile/avatar")
+def update_my_student_profile_avatar(
+    payload: StudentAvatarUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    allowed_avatar_keys = {
+        "blue", "violet", "teal", "amber", "rose", "slate",
+        "scholar", "reader", "analyst", "graduate",
+    }
+    if payload.avatar_key is not None and payload.avatar_key not in allowed_avatar_keys:
+        raise HTTPException(status_code=422, detail="Invalid avatar selection.")
+
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    student.profile_avatar_key = payload.avatar_key
+    db.commit()
+    return {"profile_avatar_key": student.profile_avatar_key}
 
 
 @router.post("/students/me/profile/photo", status_code=status.HTTP_200_OK)
