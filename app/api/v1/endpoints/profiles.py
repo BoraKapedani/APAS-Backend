@@ -267,12 +267,22 @@ def get_my_user_profile(
     current_user: User = Depends(require_roles("Student", "Professor", "AcademicDirector", "Administrator")),
 ):
     role = db.get(Role, current_user.role_id)
+    department_name = None
+    if role and role.name == "Professor":
+        profile = db.scalar(select(Professor).where(Professor.user_id == current_user.id))
+        department = db.get(Department, profile.department_id) if profile else None
+        department_name = department.name if department else None
+    elif role and role.name == "AcademicDirector":
+        profile = db.scalar(select(AcademicDirector).where(AcademicDirector.user_id == current_user.id))
+        department = db.get(Department, profile.department_id) if profile else None
+        department_name = department.name if department else None
     return UserProfileMeResponse(
         id=current_user.id,
         full_name=current_user.full_name,
         email=current_user.email,
         role_name=role.name if role else "User",
         profile_avatar_key=current_user.profile_avatar_key,
+        department_name=department_name,
     )
 
 
