@@ -57,6 +57,7 @@ class Student(Base):
     program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
     student_number: Mapped[str] = mapped_column(String(30), nullable=False)
     enrollment_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    profile_photo_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class Professor(Base):
