@@ -21,6 +21,7 @@ from app.schemas.profiles import (
     StudentResponse,
     StudentUpdate,
     StudentProfileMeResponse,
+    UserProfileMeResponse,
 )
 
 router = APIRouter(tags=["Academic Profiles"])
@@ -256,8 +257,40 @@ def get_my_student_profile(
         profile_photo_url=(
             f"/api/v1/students/me/profile/photo" if student.profile_photo_path else None
         ),
-        profile_avatar_key=student.profile_avatar_key,
+        profile_avatar_key=current_user.profile_avatar_key,
     )
+
+
+@router.get("/users/me/profile", response_model=UserProfileMeResponse)
+def get_my_user_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student", "Professor", "AcademicDirector", "Administrator")),
+):
+    role = db.get(Role, current_user.role_id)
+    return UserProfileMeResponse(
+        id=current_user.id,
+        full_name=current_user.full_name,
+        email=current_user.email,
+        role_name=role.name if role else "User",
+        profile_avatar_key=current_user.profile_avatar_key,
+    )
+
+
+@router.put("/users/me/profile/avatar")
+def update_my_user_profile_avatar(
+    payload: StudentAvatarUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student", "Professor", "AcademicDirector", "Administrator")),
+):
+    allowed_avatar_keys = {
+        "blue", "violet", "teal", "amber", "rose", "slate",
+        "scholar", "reader", "analyst", "graduate",
+    }
+    if payload.avatar_key is not None and payload.avatar_key not in allowed_avatar_keys:
+        raise HTTPException(status_code=422, detail="Invalid avatar selection.")
+    current_user.profile_avatar_key = payload.avatar_key
+    db.commit()
+    return {"profile_avatar_key": current_user.profile_avatar_key}
 
 
 @router.put("/students/me/profile/avatar")
@@ -277,9 +310,9 @@ def update_my_student_profile_avatar(
     if student is None:
         raise HTTPException(status_code=404, detail="Student profile not found.")
 
-    student.profile_avatar_key = payload.avatar_key
+    current_user.profile_avatar_key = payload.avatar_key
     db.commit()
-    return {"profile_avatar_key": student.profile_avatar_key}
+    return {"profile_avatar_key": current_user.profile_avatar_key}
 
 
 @router.post("/students/me/profile/photo", status_code=status.HTTP_200_OK)
