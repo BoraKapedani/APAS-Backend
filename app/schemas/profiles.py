@@ -45,6 +45,7 @@ class StudentProfileMeResponse(BaseModel):
     degree_level: str
     department_name: str
     faculty_name: str
+    profile_photo_url: str | None = None
 
 
 class StudentUpdate(BaseModel):
