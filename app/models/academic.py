@@ -67,3 +67,19 @@ class AcademicAlert(Base):
     severity: Mapped[str] = mapped_column(String(20), default="INFO", nullable=False)
     is_read: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
+class AcademicAnnouncement(Base):
+    __tablename__ = "AcademicAnnouncements"
+    __table_args__ = (
+        CheckConstraint("priority IN ('NORMAL', 'IMPORTANT')", name="CK_AcademicAnnouncements_Priority"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    body: Mapped[str] = mapped_column(String(4000), nullable=False)
+    author_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
+    course_id: Mapped[int | None] = mapped_column(ForeignKey("Courses.id"), nullable=True)
+    priority: Mapped[str] = mapped_column(String(20), default="NORMAL", nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
