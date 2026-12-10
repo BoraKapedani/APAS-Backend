@@ -46,6 +46,11 @@ class StudentProfileMeResponse(BaseModel):
     department_name: str
     faculty_name: str
     profile_photo_url: str | None = None
+    profile_avatar_key: str | None = None
+
+
+class StudentAvatarUpdate(BaseModel):
+    avatar_key: str | None = Field(default=None, max_length=40)
 
 
 class StudentUpdate(BaseModel):
