@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +23,21 @@ from app.schemas.profiles import (
 )
 
 router = APIRouter(tags=["Academic Profiles"])
+
+PROFILE_PHOTO_DIR = Path("uploads") / "student_profiles"
+MAX_PROFILE_PHOTO_SIZE = 5 * 1024 * 1024
+PROFILE_PHOTO_TYPES = {
+    "image/jpeg": (".jpg", lambda data: data.startswith(b"\\xff\\xd8\\xff")),
+    "image/png": (".png", lambda data: data.startswith(b"\\x89PNG\\r\\n\\x1a\\n")),
+    "image/webp": (".webp", lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP"),
+}
+
+
+def _profile_photo_file(filename: str) -> Path:
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.startswith("student_"):
+        raise HTTPException(status_code=404, detail="Profile photo not found.")
+    return (PROFILE_PHOTO_DIR / safe_name).resolve()
 
 
 @router.get("/students", response_model=list[StudentResponse])
@@ -234,7 +252,92 @@ def get_my_student_profile(
         degree_level=program.degree_level,
         department_name=department.name,
         faculty_name=faculty.name,
+        profile_photo_url=(
+            f"/api/v1/students/me/profile/photo" if student.profile_photo_path else None
+        ),
     )
+
+
+@router.post("/students/me/profile/photo", status_code=status.HTTP_200_OK)
+async def upload_my_student_profile_photo(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    photo_type = PROFILE_PHOTO_TYPES.get(file.content_type or "")
+    if photo_type is None:
+        raise HTTPException(status_code=415, detail="Only JPG, PNG, and WEBP images are allowed.")
+
+    content = await file.read(MAX_PROFILE_PHOTO_SIZE + 1)
+    if len(content) > MAX_PROFILE_PHOTO_SIZE:
+        raise HTTPException(status_code=413, detail="Profile photo must not exceed 5 MB.")
+    extension, signature_check = photo_type
+    if not signature_check(content):
+        raise HTTPException(status_code=415, detail="The uploaded file is not a valid image.")
+
+    PROFILE_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"student_{student.id}{extension}"
+    destination = _profile_photo_file(filename)
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    old_filename = student.profile_photo_path
+
+    try:
+        temporary.write_bytes(content)
+        temporary.replace(destination)
+        student.profile_photo_path = filename
+        db.commit()
+    except Exception:
+        db.rollback()
+        temporary.unlink(missing_ok=True)
+        raise
+
+    if old_filename and old_filename != filename:
+        _profile_photo_file(old_filename).unlink(missing_ok=True)
+
+    return {"profile_photo_url": "/api/v1/students/me/profile/photo"}
+
+
+@router.get("/students/me/profile/photo")
+def get_my_student_profile_photo(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None or not student.profile_photo_path:
+        raise HTTPException(status_code=404, detail="Profile photo not found.")
+
+    photo_path = _profile_photo_file(student.profile_photo_path)
+    if not photo_path.is_file():
+        raise HTTPException(status_code=404, detail="Profile photo file is missing.")
+
+    media_type = {
+        ".jpg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }.get(photo_path.suffix.lower(), "application/octet-stream")
+    return FileResponse(photo_path, media_type=media_type)
+
+
+@router.delete("/students/me/profile/photo", status_code=status.HTTP_200_OK)
+def delete_my_student_profile_photo(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+    if not student.profile_photo_path:
+        raise HTTPException(status_code=404, detail="No profile photo is set.")
+
+    old_filename = student.profile_photo_path
+    student.profile_photo_path = None
+    db.commit()
+    _profile_photo_file(old_filename).unlink(missing_ok=True)
+    return {"profile_photo_url": None}
 
 
 
