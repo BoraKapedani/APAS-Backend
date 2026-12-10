@@ -55,6 +55,7 @@ class UserProfileMeResponse(BaseModel):
     email: str
     role_name: str
     profile_avatar_key: str | None = None
+    department_name: str | None = None
 
 
 class StudentAvatarUpdate(BaseModel):
