@@ -49,6 +49,14 @@ class StudentProfileMeResponse(BaseModel):
     profile_avatar_key: str | None = None
 
 
+class UserProfileMeResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    role_name: str
+    profile_avatar_key: str | None = None
+
+
 class StudentAvatarUpdate(BaseModel):
     avatar_key: str | None = Field(default=None, max_length=40)
 
