@@ -1,25 +1,110 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import or_, select
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user, require_roles
 from app.db.session import get_db
 from app.models.academic import AcademicAnnouncement, CourseAssignment, Enrollment
 from app.models.entities import Course, Professor, Role, Student, User
-from app.schemas.announcements import AnnouncementCreate, AnnouncementResponse
+from app.schemas.announcements import (
+    AnnouncementCreate,
+    AnnouncementResponse,
+    AnnouncementUpdate,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/announcements", tags=["Academic Announcements"])
+
+ANNOUNCEMENT_TABLES = (
+    "AcademicAnnouncements",
+    "Users",
+    "Roles",
+    "Courses",
+    "Students",
+    "Professors",
+    "Enrollments",
+    "CourseAssignments",
+)
 
 
 def _response(db: Session, item: AcademicAnnouncement) -> AnnouncementResponse:
     author = db.get(User, item.author_user_id)
     course = db.get(Course, item.course_id) if item.course_id else None
     return AnnouncementResponse(
-        id=item.id, title=item.title, body=item.body, course_id=item.course_id,
-        course_name=course.name if course else None, priority=item.priority,
+        id=item.id,
+        title=item.title,
+        body=item.body,
+        course_id=item.course_id,
+        course_name=course.name if course else None,
+        priority=item.priority,
         author_name=author.full_name if author else "APAS",
         published_at=item.published_at,
     )
+
+
+def _get_role(db: Session, user: User) -> Role:
+    role = db.scalar(select(Role).where(Role.id == user.role_id))
+    if role is None:
+        raise HTTPException(status_code=403, detail="User role was not found.")
+    return role
+
+
+def _ensure_professor_course_access(
+    db: Session, user: User, course_id: int, role_name: str
+) -> None:
+    if role_name != "Professor":
+        return
+
+    professor = db.scalar(select(Professor).where(Professor.user_id == user.id))
+    if professor is None:
+        raise HTTPException(status_code=404, detail="Professor profile not found.")
+
+    assigned = db.scalar(
+        select(CourseAssignment.id).where(
+            CourseAssignment.professor_id == professor.id,
+            CourseAssignment.course_id == course_id,
+        )
+    )
+    if assigned is None:
+        raise HTTPException(
+            status_code=403,
+            detail="You can publish only to courses assigned to you.",
+        )
+
+
+@router.get("/diagnostics", response_model=dict)
+def announcement_diagnostics(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    """Check the database objects required by the announcements module."""
+    try:
+        existing = set(
+            db.execute(
+                text(
+                    "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+                    "WHERE TABLE_TYPE = 'BASE TABLE'"
+                )
+            ).scalars().all()
+        )
+        return {
+            "database": "connected",
+            "required_tables": {
+                table: table in existing for table in ANNOUNCEMENT_TABLES
+            },
+        }
+    except SQLAlchemyError as exc:
+        logger.exception("Announcements database diagnostics failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not inspect the APAS database. Check the backend log.",
+        ) from exc
 
 
 @router.get("", response_model=list[AnnouncementResponse])
@@ -27,55 +112,204 @@ def list_announcements(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    role = db.scalar(select(Role).where(Role.id == current_user.role_id))
-    query = select(AcademicAnnouncement).where(AcademicAnnouncement.is_active.is_(True))
-    if role is None:
-        raise HTTPException(status_code=403, detail="Role not found.")
-    if role.name == "Student":
-        student = db.scalar(select(Student).where(Student.user_id == current_user.id))
-        if student is None:
-            raise HTTPException(status_code=404, detail="Student profile not found.")
-        course_ids = select(Enrollment.course_id).where(Enrollment.student_id == student.id)
-        query = query.where(or_(AcademicAnnouncement.course_id.is_(None), AcademicAnnouncement.course_id.in_(course_ids)))
-    elif role.name == "Professor":
-        professor = db.scalar(select(Professor).where(Professor.user_id == current_user.id))
-        if professor is None:
-            raise HTTPException(status_code=404, detail="Professor profile not found.")
-        course_ids = select(CourseAssignment.course_id).where(CourseAssignment.professor_id == professor.id)
-        query = query.where(or_(AcademicAnnouncement.course_id.is_(None), AcademicAnnouncement.course_id.in_(course_ids)))
-    elif role.name not in {"Administrator", "AcademicDirector"}:
-        raise HTTPException(status_code=403, detail="You do not have permission to view announcements.")
-    items = db.scalars(query.order_by(AcademicAnnouncement.published_at.desc())).all()
-    return [_response(db, item) for item in items]
+    try:
+        role = _get_role(db, current_user)
+        query = select(AcademicAnnouncement).where(
+            AcademicAnnouncement.is_active.is_(True)
+        )
+
+        if role.name == "Student":
+            student = db.scalar(
+                select(Student).where(Student.user_id == current_user.id)
+            )
+            if student is None:
+                raise HTTPException(
+                    status_code=404, detail="Student profile not found."
+                )
+            course_ids = select(Enrollment.course_id).where(
+                Enrollment.student_id == student.id
+            )
+            query = query.where(
+                or_(
+                    AcademicAnnouncement.course_id.is_(None),
+                    AcademicAnnouncement.course_id.in_(course_ids),
+                )
+            )
+        elif role.name == "Professor":
+            professor = db.scalar(
+                select(Professor).where(Professor.user_id == current_user.id)
+            )
+            if professor is None:
+                raise HTTPException(
+                    status_code=404, detail="Professor profile not found."
+                )
+            course_ids = select(CourseAssignment.course_id).where(
+                CourseAssignment.professor_id == professor.id
+            )
+            query = query.where(
+                or_(
+                    AcademicAnnouncement.course_id.is_(None),
+                    AcademicAnnouncement.course_id.in_(course_ids),
+                )
+            )
+        elif role.name not in {"Administrator", "AcademicDirector"}:
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have permission to view announcements.",
+            )
+
+        items = db.scalars(
+            query.order_by(AcademicAnnouncement.published_at.desc())
+        ).all()
+        return [_response(db, item) for item in items]
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        logger.exception("Failed to list academic announcements")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Announcements database objects are unavailable or incompatible. "
+                "Check GET /announcements/diagnostics and the backend log."
+            ),
+        ) from exc
 
 
-@router.post("", response_model=AnnouncementResponse, status_code=201)
+@router.post(
+    "",
+    response_model=AnnouncementResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 def create_announcement(
     payload: AnnouncementCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Professor", "Administrator", "AcademicDirector")),
+    current_user: User = Depends(
+        require_roles("Professor", "Administrator", "AcademicDirector")
+    ),
 ):
-    role = db.scalar(select(Role).where(Role.id == current_user.role_id))
+    role = _get_role(db, current_user)
+
     if payload.course_id is not None:
         course = db.get(Course, payload.course_id)
         if course is None:
             raise HTTPException(status_code=404, detail="Course not found.")
-        if role and role.name == "Professor":
-            professor = db.scalar(select(Professor).where(Professor.user_id == current_user.id))
-            assigned = db.scalar(select(CourseAssignment.id).where(
-                CourseAssignment.professor_id == professor.id,
-                CourseAssignment.course_id == payload.course_id,
-            )) if professor else None
-            if assigned is None:
-                raise HTTPException(status_code=403, detail="You can publish only to courses assigned to you.")
+        _ensure_professor_course_access(
+            db, current_user, payload.course_id, role.name
+        )
+
+    title = payload.title.strip()
+    body = payload.body.strip()
+    if not title or not body:
+        raise HTTPException(
+            status_code=422, detail="Title and message are required."
+        )
+
     item = AcademicAnnouncement(
-        title=payload.title.strip(), body=payload.body.strip(),
-        author_user_id=current_user.id, course_id=payload.course_id,
+        title=title,
+        body=body,
+        author_user_id=current_user.id,
+        course_id=payload.course_id,
         priority=payload.priority,
     )
-    if not item.title or not item.body:
-        raise HTTPException(status_code=422, detail="Title and message are required.")
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return _response(db, item)
+    try:
+        db.add(item)
+        db.commit()
+        db.refresh(item)
+        return _response(db, item)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to create academic announcement")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not save the announcement. Check the backend log.",
+        ) from exc
+
+
+@router.put("/{announcement_id}", response_model=AnnouncementResponse)
+def update_announcement(
+    announcement_id: int,
+    payload: AnnouncementUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Professor", "Administrator", "AcademicDirector")
+    ),
+):
+    role = _get_role(db, current_user)
+    item = db.get(AcademicAnnouncement, announcement_id)
+    if item is None or not item.is_active:
+        raise HTTPException(status_code=404, detail="Announcement not found.")
+
+    if role.name == "Professor" and item.author_user_id != current_user.id:
+        raise HTTPException(
+            status_code=403, detail="You can edit only your own announcements."
+        )
+
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="No changes were provided.")
+
+    if "title" in changes:
+        if changes["title"] is None or not changes["title"].strip():
+            raise HTTPException(status_code=422, detail="Title cannot be empty.")
+        item.title = changes["title"].strip()
+
+    if "body" in changes:
+        if changes["body"] is None or not changes["body"].strip():
+            raise HTTPException(status_code=422, detail="Message cannot be empty.")
+        item.body = changes["body"].strip()
+
+    if "priority" in changes and changes["priority"] is not None:
+        item.priority = changes["priority"]
+
+    if "course_id" in changes:
+        course_id = changes["course_id"]
+        if course_id is not None:
+            if db.get(Course, course_id) is None:
+                raise HTTPException(status_code=404, detail="Course not found.")
+            _ensure_professor_course_access(
+                db, current_user, course_id, role.name
+            )
+        item.course_id = course_id
+
+    try:
+        db.commit()
+        db.refresh(item)
+        return _response(db, item)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to update academic announcement %s", announcement_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update the announcement. Check the backend log.",
+        ) from exc
+
+
+@router.delete("/{announcement_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_announcement(
+    announcement_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Professor", "Administrator", "AcademicDirector")
+    ),
+):
+    role = _get_role(db, current_user)
+    item = db.get(AcademicAnnouncement, announcement_id)
+    if item is None or not item.is_active:
+        raise HTTPException(status_code=404, detail="Announcement not found.")
+
+    if role.name == "Professor" and item.author_user_id != current_user.id:
+        raise HTTPException(
+            status_code=403, detail="You can delete only your own announcements."
+        )
+
+    item.is_active = False
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.exception("Failed to delete academic announcement %s", announcement_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not delete the announcement. Check the backend log.",
+        ) from exc
+    return None
