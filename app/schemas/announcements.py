@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class AnnouncementCreate(BaseModel):
@@ -8,6 +8,13 @@ class AnnouncementCreate(BaseModel):
     body: str = Field(min_length=5, max_length=4000)
     course_id: int | None = None
     priority: str = Field(default="NORMAL", pattern="^(NORMAL|IMPORTANT)$")
+
+
+class AnnouncementUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=4, max_length=180)
+    body: str | None = Field(default=None, min_length=5, max_length=4000)
+    course_id: int | None = None
+    priority: str | None = Field(default=None, pattern="^(NORMAL|IMPORTANT)$")
 
 
 class AnnouncementResponse(BaseModel):
@@ -20,4 +27,4 @@ class AnnouncementResponse(BaseModel):
     author_name: str
     published_at: datetime
 
-    model_config = {"from_attributes": True}
+    model_config = ConfigDict(from_attributes=True)
