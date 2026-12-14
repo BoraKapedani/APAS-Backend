@@ -112,6 +112,9 @@ def list_announcements(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Keep the failing operation visible in the server log. The public response
+    # remains generic and does not expose database details to API clients.
+    stage = "load user role"
     try:
         role = _get_role(db, current_user)
         query = select(AcademicAnnouncement).where(
@@ -119,6 +122,7 @@ def list_announcements(
         )
 
         if role.name == "Student":
+            stage = "load student profile"
             student = db.scalar(
                 select(Student).where(Student.user_id == current_user.id)
             )
@@ -126,6 +130,7 @@ def list_announcements(
                 raise HTTPException(
                     status_code=404, detail="Student profile not found."
                 )
+            stage = "build student course filter"
             course_ids = select(Enrollment.course_id).where(
                 Enrollment.student_id == student.id
             )
@@ -136,6 +141,7 @@ def list_announcements(
                 )
             )
         elif role.name == "Professor":
+            stage = "load professor profile"
             professor = db.scalar(
                 select(Professor).where(Professor.user_id == current_user.id)
             )
@@ -143,6 +149,7 @@ def list_announcements(
                 raise HTTPException(
                     status_code=404, detail="Professor profile not found."
                 )
+            stage = "build professor course filter"
             course_ids = select(CourseAssignment.course_id).where(
                 CourseAssignment.professor_id == professor.id
             )
@@ -158,19 +165,28 @@ def list_announcements(
                 detail="You do not have permission to view announcements.",
             )
 
+        stage = "query active announcements"
         items = db.scalars(
             query.order_by(AcademicAnnouncement.published_at.desc())
         ).all()
+
+        stage = "serialize announcement authors and courses"
         return [_response(db, item) for item in items]
     except HTTPException:
         raise
     except SQLAlchemyError as exc:
-        logger.exception("Failed to list academic announcements")
+        logger.exception(
+            "Failed to list academic announcements at stage '%s' "
+            "(user_id=%s, error_type=%s)",
+            stage,
+            current_user.id,
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=503,
             detail=(
-                "Announcements database objects are unavailable or incompatible. "
-                "Check GET /announcements/diagnostics and the backend log."
+                "Announcements database operation failed. "
+                "Check the backend log for the failing stage."
             ),
         ) from exc
 
