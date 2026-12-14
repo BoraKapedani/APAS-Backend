@@ -1,0 +1,708 @@
+from datetime import date, time
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.v1.deps import get_current_user, require_roles
+from app.db.session import get_db
+from app.models.academic import (
+    AcademicExam,
+    AcademicSchedule,
+    CourseAssignment,
+    Enrollment,
+)
+from app.models.entities import (
+    AcademicDirector,
+    AcademicYear,
+    Course,
+    Department,
+    Professor,
+    Role,
+    Semester,
+    Student,
+    StudyProgram,
+    User,
+)
+from app.schemas.planning import (
+    AssignmentCreate,
+    AssignmentResponse,
+    ExamCreate,
+    ExamResponse,
+    ExamStatusUpdate,
+    ExamUpdate,
+    ScheduleCreate,
+    ScheduleResponse,
+    ScheduleUpdate,
+)
+
+router = APIRouter(prefix="/planning", tags=["Academic Planning"])
+
+DAYS = {
+    1: "E Hënë",
+    2: "E Martë",
+    3: "E Mërkurë",
+    4: "E Enjte",
+    5: "E Premte",
+    6: "E Shtunë",
+    7: "E Diel",
+}
+
+
+def _role_name(db: Session, user: User) -> str:
+    role = db.get(Role, user.role_id)
+    if role is None:
+        raise HTTPException(status_code=403, detail="User role was not found.")
+    return role.name
+
+
+def _professor(db: Session, user: User) -> Professor:
+    professor = db.scalar(select(Professor).where(Professor.user_id == user.id))
+    if professor is None:
+        raise HTTPException(status_code=404, detail="Professor profile not found.")
+    return professor
+
+
+def _director(db: Session, user: User) -> AcademicDirector:
+    director = db.scalar(
+        select(AcademicDirector).where(AcademicDirector.user_id == user.id)
+    )
+    if director is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Academic Director profile is not assigned to a department.",
+        )
+    return director
+
+
+def _assignment_query():
+    return (
+        select(CourseAssignment, Professor, User, Course, Semester, AcademicYear)
+        .join(Professor, Professor.id == CourseAssignment.professor_id)
+        .join(User, User.id == Professor.user_id)
+        .join(Course, Course.id == CourseAssignment.course_id)
+        .join(Semester, Semester.id == CourseAssignment.semester_id)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+    )
+
+
+def _assignment_response(row) -> AssignmentResponse:
+    assignment, professor, user, course, semester, year = row
+    return AssignmentResponse(
+        id=assignment.id,
+        professor_id=professor.id,
+        professor_name=user.full_name,
+        course_id=course.id,
+        course_code=course.code,
+        course_name=course.name,
+        semester_id=semester.id,
+        semester_number=semester.number,
+        academic_year=year.label,
+    )
+
+
+def _get_assignment(db: Session, assignment_id: int) -> CourseAssignment:
+    assignment = db.get(CourseAssignment, assignment_id)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Course assignment not found.")
+    return assignment
+
+
+def _ensure_assignment_scope(
+    db: Session, user: User, assignment: CourseAssignment, role_name: str | None = None
+) -> None:
+    role_name = role_name or _role_name(db, user)
+    if role_name == "Administrator":
+        return
+    course = db.get(Course, assignment.course_id)
+    if course is None:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    program = db.get(StudyProgram, course.program_id)
+    if program is None:
+        raise HTTPException(status_code=404, detail="Study program not found.")
+
+    if role_name == "AcademicDirector":
+        director = _director(db, user)
+        if program.department_id != director.department_id:
+            raise HTTPException(
+                status_code=403,
+                detail="This course is outside your department.",
+            )
+        return
+    if role_name == "Professor":
+        professor = _professor(db, user)
+        if assignment.professor_id != professor.id:
+            raise HTTPException(
+                status_code=403,
+                detail="This assignment does not belong to you.",
+            )
+        return
+    raise HTTPException(status_code=403, detail="You cannot access this assignment.")
+
+
+def _schedule_query():
+    return (
+        select(
+            AcademicSchedule,
+            CourseAssignment,
+            Course,
+            Professor,
+            User,
+            Semester,
+            AcademicYear,
+        )
+        .join(
+            CourseAssignment,
+            CourseAssignment.id == AcademicSchedule.course_assignment_id,
+        )
+        .join(Course, Course.id == CourseAssignment.course_id)
+        .join(Professor, Professor.id == CourseAssignment.professor_id)
+        .join(User, User.id == Professor.user_id)
+        .join(Semester, Semester.id == CourseAssignment.semester_id)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+    )
+
+
+def _schedule_response(row) -> ScheduleResponse:
+    schedule, assignment, course, professor, user, semester, year = row
+    return ScheduleResponse(
+        id=schedule.id,
+        assignment_id=assignment.id,
+        course_id=course.id,
+        course_code=course.code,
+        course_name=course.name,
+        professor_name=user.full_name,
+        semester_id=semester.id,
+        semester_number=semester.number,
+        academic_year=year.label,
+        day_of_week=schedule.day_of_week,
+        start_time=schedule.start_time,
+        end_time=schedule.end_time,
+        room=schedule.room,
+        session_type=schedule.session_type,
+    )
+
+
+def _exam_query():
+    return (
+        select(
+            AcademicExam,
+            CourseAssignment,
+            Course,
+            Professor,
+            User,
+            Semester,
+            AcademicYear,
+        )
+        .join(
+            CourseAssignment,
+            CourseAssignment.id == AcademicExam.course_assignment_id,
+        )
+        .join(Course, Course.id == CourseAssignment.course_id)
+        .join(Professor, Professor.id == CourseAssignment.professor_id)
+        .join(User, User.id == Professor.user_id)
+        .join(Semester, Semester.id == CourseAssignment.semester_id)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+    )
+
+
+def _exam_response(row) -> ExamResponse:
+    exam, assignment, course, professor, user, semester, year = row
+    return ExamResponse(
+        id=exam.id,
+        assignment_id=assignment.id,
+        course_id=course.id,
+        course_code=course.code,
+        course_name=course.name,
+        professor_name=user.full_name,
+        semester_id=semester.id,
+        semester_number=semester.number,
+        academic_year=year.label,
+        exam_type=exam.exam_type,
+        exam_date=exam.exam_date,
+        start_time=exam.start_time,
+        end_time=exam.end_time,
+        room=exam.room,
+        notes=exam.notes,
+        status=exam.status,
+    )
+
+
+def _has_time_overlap(
+    db: Session,
+    model,
+    assignment: CourseAssignment,
+    event_date: date | None,
+    day_of_week: int | None,
+    start_time: time,
+    end_time: time,
+    room: str,
+    exclude_id: int | None = None,
+) -> bool:
+    query = (
+        select(model.id)
+        .join(
+            CourseAssignment,
+            CourseAssignment.id == model.course_assignment_id,
+        )
+        .where(
+            CourseAssignment.semester_id == assignment.semester_id,
+            model.start_time < end_time,
+            model.end_time > start_time,
+        )
+    )
+    if model is AcademicSchedule:
+        query = query.where(
+            model.is_active.is_(True),
+            model.day_of_week == day_of_week,
+        )
+    else:
+        query = query.where(
+            model.exam_date == event_date,
+            model.status != "CANCELLED",
+        )
+    if exclude_id is not None:
+        query = query.where(model.id != exclude_id)
+
+    # A room cannot host two sessions/exams at the same time.
+    room_conflict = db.scalar(query.where(model.room == room).limit(1))
+    if room_conflict is not None:
+        return True
+
+    # A professor cannot be scheduled in two places at the same time.
+    professor_conflict = db.scalar(
+        query.where(CourseAssignment.professor_id == assignment.professor_id).limit(1)
+    )
+    return professor_conflict is not None
+
+
+def _validate_assignment_payload(
+    db: Session, professor_id: int, course_id: int, semester_id: int
+) -> tuple[Professor, Course, Semester]:
+    professor = db.get(Professor, professor_id)
+    course = db.get(Course, course_id)
+    semester = db.get(Semester, semester_id)
+    if professor is None:
+        raise HTTPException(status_code=404, detail="Professor not found.")
+    if course is None:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    if semester is None:
+        raise HTTPException(status_code=404, detail="Semester not found.")
+    if course.semester_number != semester.number:
+        raise HTTPException(
+            status_code=422,
+            detail="The course semester number does not match the selected semester.",
+        )
+    return professor, course, semester
+
+
+@router.get("/assignments", response_model=list[AssignmentResponse])
+def list_assignments(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _role_name(db, current_user)
+    query = _assignment_query()
+    if role == "Professor":
+        professor = _professor(db, current_user)
+        query = query.where(CourseAssignment.professor_id == professor.id)
+    elif role == "AcademicDirector":
+        director = _director(db, current_user)
+        department_programs = select(StudyProgram.id).where(
+            StudyProgram.department_id == director.department_id
+        )
+        query = query.where(Course.program_id.in_(department_programs))
+    elif role != "Administrator":
+        raise HTTPException(status_code=403, detail="You cannot view course assignments.")
+
+    rows = db.execute(
+        query.order_by(AcademicYear.label.desc(), Semester.number, Course.name)
+    ).all()
+    return [_assignment_response(row) for row in rows]
+
+
+@router.post(
+    "/assignments",
+    response_model=AssignmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_assignment(
+    payload: AssignmentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    role = _role_name(db, current_user)
+    professor, course, semester = _validate_assignment_payload(
+        db, payload.professor_id, payload.course_id, payload.semester_id
+    )
+    if role == "AcademicDirector":
+        director = _director(db, current_user)
+        program = db.get(StudyProgram, course.program_id)
+        if program is None or program.department_id != director.department_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can assign courses only within your department.",
+            )
+        if professor.department_id != director.department_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can assign only professors from your department.",
+            )
+
+    existing = db.scalar(
+        select(CourseAssignment).where(
+            CourseAssignment.professor_id == professor.id,
+            CourseAssignment.course_id == course.id,
+            CourseAssignment.semester_id == semester.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="This professor is already assigned to this course and semester.")
+
+    assignment = CourseAssignment(
+        professor_id=professor.id,
+        course_id=course.id,
+        semester_id=semester.id,
+    )
+    db.add(assignment)
+    try:
+        db.commit()
+        db.refresh(assignment)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The course assignment already exists.")
+    row = db.execute(
+        _assignment_query().where(CourseAssignment.id == assignment.id)
+    ).one()
+    return _assignment_response(row)
+
+
+@router.delete("/assignments/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_assignment(
+    assignment_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    assignment = _get_assignment(db, assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment)
+    has_schedule = db.scalar(
+        select(AcademicSchedule.id).where(
+            AcademicSchedule.course_assignment_id == assignment.id
+        ).limit(1)
+    )
+    has_exam = db.scalar(
+        select(AcademicExam.id).where(
+            AcademicExam.course_assignment_id == assignment.id
+        ).limit(1)
+    )
+    if has_schedule is not None or has_exam is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Remove or cancel its timetable and exam records before deleting this assignment.",
+        )
+    db.delete(assignment)
+    db.commit()
+    return None
+
+
+@router.get("/schedule", response_model=list[ScheduleResponse])
+def list_schedule(
+    semester_id: int | None = Query(default=None, gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _role_name(db, current_user)
+    query = _schedule_query().where(AcademicSchedule.is_active.is_(True))
+    if semester_id is not None:
+        query = query.where(CourseAssignment.semester_id == semester_id)
+
+    if role == "Student":
+        student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+        if student is None:
+            raise HTTPException(status_code=404, detail="Student profile not found.")
+        enrollment_filter = select(Enrollment.id).where(
+            Enrollment.student_id == student.id,
+            Enrollment.course_id == CourseAssignment.course_id,
+            Enrollment.semester_id == CourseAssignment.semester_id,
+        )
+        query = query.where(enrollment_filter.exists())
+    elif role == "Professor":
+        professor = _professor(db, current_user)
+        query = query.where(CourseAssignment.professor_id == professor.id)
+    elif role == "AcademicDirector":
+        director = _director(db, current_user)
+        program_ids = select(StudyProgram.id).where(
+            StudyProgram.department_id == director.department_id
+        )
+        query = query.where(Course.program_id.in_(program_ids))
+    elif role != "Administrator":
+        raise HTTPException(status_code=403, detail="You cannot view the timetable.")
+
+    rows = db.execute(
+        query.order_by(AcademicYear.label.desc(), Semester.number, AcademicSchedule.day_of_week, AcademicSchedule.start_time)
+    ).all()
+    return [_schedule_response(row) for row in rows]
+
+
+@router.post(
+    "/schedule",
+    response_model=ScheduleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_schedule(
+    payload: ScheduleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    assignment = _get_assignment(db, payload.assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment)
+    if payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=422, detail="End time must be after start time.")
+    if _has_time_overlap(
+        db, AcademicSchedule, assignment, None, payload.day_of_week,
+        payload.start_time, payload.end_time, payload.room.strip()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The room or professor already has a timetable session during this time.",
+        )
+
+    schedule = AcademicSchedule(
+        course_assignment_id=assignment.id,
+        day_of_week=payload.day_of_week,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        room=payload.room.strip(),
+        session_type=payload.session_type,
+    )
+    db.add(schedule)
+    db.commit()
+    db.refresh(schedule)
+    row = db.execute(
+        _schedule_query().where(AcademicSchedule.id == schedule.id)
+    ).one()
+    return _schedule_response(row)
+
+
+@router.put("/schedule/{schedule_id}", response_model=ScheduleResponse)
+def update_schedule(
+    schedule_id: int,
+    payload: ScheduleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    schedule = db.get(AcademicSchedule, schedule_id)
+    if schedule is None or not schedule.is_active:
+        raise HTTPException(status_code=404, detail="Schedule session not found.")
+    assignment = _get_assignment(db, schedule.course_assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment)
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
+        if value is not None:
+            setattr(schedule, field, value)
+    if schedule.end_time <= schedule.start_time:
+        raise HTTPException(status_code=422, detail="End time must be after start time.")
+    if _has_time_overlap(
+        db, AcademicSchedule, assignment, None, schedule.day_of_week,
+        schedule.start_time, schedule.end_time, schedule.room, schedule.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The room or professor already has a timetable session during this time.",
+        )
+    db.commit()
+    db.refresh(schedule)
+    row = db.execute(
+        _schedule_query().where(AcademicSchedule.id == schedule.id)
+    ).one()
+    return _schedule_response(row)
+
+
+@router.delete("/schedule/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_schedule(
+    schedule_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    schedule = db.get(AcademicSchedule, schedule_id)
+    if schedule is None or not schedule.is_active:
+        raise HTTPException(status_code=404, detail="Schedule session not found.")
+    assignment = _get_assignment(db, schedule.course_assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment)
+    schedule.is_active = False
+    db.commit()
+    return None
+
+
+@router.get("/exams", response_model=list[ExamResponse])
+def list_exams(
+    semester_id: int | None = Query(default=None, gt=0),
+    from_date: date | None = None,
+    to_date: date | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _role_name(db, current_user)
+    query = _exam_query()
+    if semester_id is not None:
+        query = query.where(CourseAssignment.semester_id == semester_id)
+    if from_date is not None:
+        query = query.where(AcademicExam.exam_date >= from_date)
+    if to_date is not None:
+        query = query.where(AcademicExam.exam_date <= to_date)
+    if from_date is not None and to_date is not None and to_date < from_date:
+        raise HTTPException(status_code=422, detail="to_date must not be earlier than from_date.")
+
+    if role == "Student":
+        student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+        if student is None:
+            raise HTTPException(status_code=404, detail="Student profile not found.")
+        enrollment_filter = select(Enrollment.id).where(
+            Enrollment.student_id == student.id,
+            Enrollment.course_id == CourseAssignment.course_id,
+            Enrollment.semester_id == CourseAssignment.semester_id,
+        )
+        query = query.where(
+            enrollment_filter.exists(),
+            AcademicExam.status == "PUBLISHED",
+        )
+    elif role == "Professor":
+        professor = _professor(db, current_user)
+        query = query.where(
+            CourseAssignment.professor_id == professor.id,
+            AcademicExam.status != "CANCELLED",
+        )
+    elif role == "AcademicDirector":
+        director = _director(db, current_user)
+        program_ids = select(StudyProgram.id).where(
+            StudyProgram.department_id == director.department_id
+        )
+        query = query.where(Course.program_id.in_(program_ids))
+    elif role != "Administrator":
+        raise HTTPException(status_code=403, detail="You cannot view exams.")
+
+    rows = db.execute(
+        query.order_by(AcademicExam.exam_date, AcademicExam.start_time, Course.name)
+    ).all()
+    return [_exam_response(row) for row in rows]
+
+
+@router.post(
+    "/exams",
+    response_model=ExamResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_exam(
+    payload: ExamCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Professor", "Administrator", "AcademicDirector")
+    ),
+):
+    assignment = _get_assignment(db, payload.assignment_id)
+    role = _role_name(db, current_user)
+    _ensure_assignment_scope(db, current_user, assignment, role)
+    if payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=422, detail="End time must be after start time.")
+    if payload.exam_date < date.today():
+        raise HTTPException(status_code=422, detail="Exam date cannot be in the past.")
+    if _has_time_overlap(
+        db, AcademicExam, assignment, payload.exam_date, None,
+        payload.start_time, payload.end_time, payload.room.strip()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The room or professor already has an exam during this time.",
+        )
+
+    exam = AcademicExam(
+        course_assignment_id=assignment.id,
+        exam_type=payload.exam_type,
+        exam_date=payload.exam_date,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        room=payload.room.strip(),
+        notes=payload.notes.strip() if payload.notes else None,
+        status="DRAFT",
+        created_by_user_id=current_user.id,
+    )
+    db.add(exam)
+    db.commit()
+    db.refresh(exam)
+    row = db.execute(_exam_query().where(AcademicExam.id == exam.id)).one()
+    return _exam_response(row)
+
+
+@router.put("/exams/{exam_id}", response_model=ExamResponse)
+def update_exam(
+    exam_id: int,
+    payload: ExamUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    role = _role_name(db, current_user)
+    if role not in {"Professor", "Administrator", "AcademicDirector"}:
+        raise HTTPException(status_code=403, detail="You cannot edit exams.")
+    exam = db.get(AcademicExam, exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail="Exam not found.")
+    assignment = _get_assignment(db, exam.course_assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment, role)
+    if role == "Professor" and exam.status != "DRAFT":
+        raise HTTPException(status_code=403, detail="You can edit only your draft exams.")
+    if exam.status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="A cancelled exam cannot be edited.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
+        setattr(exam, field, value.strip() if field in {"room", "notes"} and value else value)
+    if exam.end_time <= exam.start_time:
+        raise HTTPException(status_code=422, detail="End time must be after start time.")
+    if exam.exam_date < date.today():
+        raise HTTPException(status_code=422, detail="Exam date cannot be in the past.")
+    if _has_time_overlap(
+        db, AcademicExam, assignment, exam.exam_date, None,
+        exam.start_time, exam.end_time, exam.room, exam.id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The room or professor already has an exam during this time.",
+        )
+    db.commit()
+    db.refresh(exam)
+    row = db.execute(_exam_query().where(AcademicExam.id == exam.id)).one()
+    return _exam_response(row)
+
+
+@router.patch("/exams/{exam_id}/status", response_model=ExamResponse)
+def update_exam_status(
+    exam_id: int,
+    payload: ExamStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    exam = db.get(AcademicExam, exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail="Exam not found.")
+    assignment = _get_assignment(db, exam.course_assignment_id)
+    _ensure_assignment_scope(db, current_user, assignment)
+    if exam.status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="Exam is already cancelled.")
+    exam.status = payload.status
+    db.commit()
+    db.refresh(exam)
+    row = db.execute(_exam_query().where(AcademicExam.id == exam.id)).one()
+    return _exam_response(row)
