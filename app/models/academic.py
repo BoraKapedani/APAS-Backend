@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime, time
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, String, Time, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -83,3 +83,61 @@ class AcademicAnnouncement(Base):
     priority: Mapped[str] = mapped_column(String(20), default="NORMAL", nullable=False)
     published_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+
+
+
+class AcademicSchedule(Base):
+    __tablename__ = "AcademicSchedules"
+    __table_args__ = (
+        CheckConstraint("day_of_week BETWEEN 1 AND 7", name="CK_AcademicSchedules_Day"),
+        CheckConstraint("start_time < end_time", name="CK_AcademicSchedules_TimeRange"),
+        CheckConstraint(
+            "session_type IN ('LECTURE', 'SEMINAR', 'LAB')",
+            name="CK_AcademicSchedules_Type",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    course_assignment_id: Mapped[int] = mapped_column(
+        ForeignKey("CourseAssignments.id"), nullable=False
+    )
+    day_of_week: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time] = mapped_column(Time, nullable=False)
+    room: Mapped[str] = mapped_column(String(100), nullable=False)
+    session_type: Mapped[str] = mapped_column(String(20), default="LECTURE", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
+
+class AcademicExam(Base):
+    __tablename__ = "AcademicExams"
+    __table_args__ = (
+        CheckConstraint(
+            "exam_type IN ('MIDTERM', 'FINAL', 'MAKEUP', 'OTHER')",
+            name="CK_AcademicExams_Type",
+        ),
+        CheckConstraint(
+            "status IN ('DRAFT', 'PUBLISHED', 'CANCELLED')",
+            name="CK_AcademicExams_Status",
+        ),
+        CheckConstraint("start_time < end_time", name="CK_AcademicExams_TimeRange"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    course_assignment_id: Mapped[int] = mapped_column(
+        ForeignKey("CourseAssignments.id"), nullable=False
+    )
+    exam_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    exam_date: Mapped[date] = mapped_column(Date, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time] = mapped_column(Time, nullable=False)
+    room: Mapped[str] = mapped_column(String(100), nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="DRAFT", nullable=False)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
