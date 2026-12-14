@@ -265,16 +265,54 @@ def _has_time_overlap(
     if exclude_id is not None:
         query = query.where(model.id != exclude_id)
 
-    # A room cannot host two sessions/exams at the same time.
-    room_conflict = db.scalar(query.where(model.room == room).limit(1))
-    if room_conflict is not None:
+    # Prevent room and professor double-booking.
+    if db.scalar(query.where(model.room == room).limit(1)) is not None:
+        return True
+    if db.scalar(
+        query.where(
+            CourseAssignment.professor_id == assignment.professor_id
+        ).limit(1)
+    ) is not None:
         return True
 
-    # A professor cannot be scheduled in two places at the same time.
-    professor_conflict = db.scalar(
-        query.where(CourseAssignment.professor_id == assignment.professor_id).limit(1)
+    # Prevent the same student from having overlapping classes or exams.
+    enrolled_student_ids = select(Enrollment.student_id).where(
+        Enrollment.course_id == assignment.course_id,
+        Enrollment.semester_id == assignment.semester_id,
     )
-    return professor_conflict is not None
+    student_conflicts = (
+        select(model.id)
+        .join(
+            CourseAssignment,
+            CourseAssignment.id == model.course_assignment_id,
+        )
+        .join(
+            Enrollment,
+            and_(
+                Enrollment.course_id == CourseAssignment.course_id,
+                Enrollment.semester_id == CourseAssignment.semester_id,
+            ),
+        )
+        .where(
+            Enrollment.student_id.in_(enrolled_student_ids),
+            CourseAssignment.semester_id == assignment.semester_id,
+            model.start_time < end_time,
+            model.end_time > start_time,
+        )
+    )
+    if model is AcademicSchedule:
+        student_conflicts = student_conflicts.where(
+            model.is_active.is_(True),
+            model.day_of_week == day_of_week,
+        )
+    else:
+        student_conflicts = student_conflicts.where(
+            model.exam_date == event_date,
+            model.status != "CANCELLED",
+        )
+    if exclude_id is not None:
+        student_conflicts = student_conflicts.where(model.id != exclude_id)
+    return db.scalar(student_conflicts.limit(1)) is not None
 
 
 def _validate_assignment_payload(
@@ -295,6 +333,83 @@ def _validate_assignment_payload(
             detail="The course semester number does not match the selected semester.",
         )
     return professor, course, semester
+
+
+@router.get("/options")
+def get_planning_options(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Administrator", "AcademicDirector")
+    ),
+):
+    role = _role_name(db, current_user)
+    professors_query = (
+        select(Professor, User, Department)
+        .join(User, User.id == Professor.user_id)
+        .join(Department, Department.id == Professor.department_id)
+        .where(User.is_active.is_(True))
+    )
+    courses_query = (
+        select(Course, StudyProgram, Department)
+        .join(StudyProgram, StudyProgram.id == Course.program_id)
+        .join(Department, Department.id == StudyProgram.department_id)
+    )
+    if role == "AcademicDirector":
+        director = _director(db, current_user)
+        professors_query = professors_query.where(
+            Professor.department_id == director.department_id
+        )
+        courses_query = courses_query.where(
+            Department.id == director.department_id
+        )
+
+    professors = db.execute(
+        professors_query.order_by(User.full_name)
+    ).all()
+    courses = db.execute(
+        courses_query.order_by(StudyProgram.name, Course.semester_number, Course.name)
+    ).all()
+    semesters = db.execute(
+        select(Semester, AcademicYear)
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .order_by(AcademicYear.label.desc(), Semester.number)
+    ).all()
+
+    return {
+        "professors": [
+            {
+                "id": professor.id,
+                "full_name": user.full_name,
+                "department_id": department.id,
+                "department_name": department.name,
+            }
+            for professor, user, department in professors
+        ],
+        "courses": [
+            {
+                "id": course.id,
+                "program_id": program.id,
+                "program_name": program.name,
+                "department_id": department.id,
+                "department_name": department.name,
+                "code": course.code,
+                "name": course.name,
+                "credits": course.credits,
+                "semester_number": course.semester_number,
+            }
+            for course, program, department in courses
+        ],
+        "semesters": [
+            {
+                "id": semester.id,
+                "academic_year_id": year.id,
+                "academic_year": year.label,
+                "number": semester.number,
+                "is_current": year.is_current,
+            }
+            for semester, year in semesters
+        ],
+    }
 
 
 @router.get("/assignments", response_model=list[AssignmentResponse])
