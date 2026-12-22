@@ -451,6 +451,13 @@ def revoke_session(
     db: Session = Depends(get_db),
 ):
     now = _now_utc_naive()
+    target_session = db.scalar(
+        select(UserSession).where(
+            UserSession.session_id == session_id,
+            UserSession.user_id == current_user.id,
+            UserSession.revoked_at.is_(None),
+        )
+    )
     result = db.execute(
         update(UserSession)
         .where(
@@ -463,7 +470,10 @@ def revoke_session(
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=404, detail="Active session not found.")
-    _audit(db, request, "session_revoked", True, current_user.id)
+    _audit(
+        db, request, "session_revoked", True, current_user.id,
+        {"revoked_session_id": session_id, "target_ip": target_session.ip_address if target_session else None},
+    )
     db.commit()
     return LogoutResponse(message="Session revoked successfully.")
 
@@ -477,6 +487,13 @@ def logout(
 ):
     payload = decode_access_token(token)
     current_hash = hash_token_identifier(payload["jti"])
+    current_session = db.scalar(
+        select(UserSession).where(
+            UserSession.user_id == current_user.id,
+            UserSession.token_jti_hash == current_hash,
+            UserSession.revoked_at.is_(None),
+        )
+    )
     result = db.execute(
         update(UserSession)
         .where(
@@ -489,7 +506,10 @@ def logout(
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=401, detail="Session is already revoked or expired.")
-    _audit(db, request, "logout", True, current_user.id)
+    _audit(
+        db, request, "logout", True, current_user.id,
+        {"session_id": current_session.session_id if current_session else None},
+    )
     db.commit()
     return LogoutResponse(message="Logged out successfully.")
 
@@ -497,22 +517,33 @@ def logout(
 @router.get("/audit-events", response_model=list[AuditEventResponse])
 def list_audit_events(
     limit: int = Query(default=50, ge=1, le=100),
+    event_type: str | None = Query(default=None, min_length=1, max_length=80),
+    success: bool | None = Query(default=None),
     current_user: User = Depends(require_roles("Administrator")),
     db: Session = Depends(get_db),
 ):
-    events = db.scalars(
-        select(SecurityAuditLog).order_by(SecurityAuditLog.created_at.desc()).limit(limit)
+    statement = select(SecurityAuditLog, User).outerjoin(
+        User, User.id == SecurityAuditLog.user_id
+    )
+    if event_type:
+        statement = statement.where(SecurityAuditLog.event_type == event_type)
+    if success is not None:
+        statement = statement.where(SecurityAuditLog.success == success)
+    rows = db.execute(
+        statement.order_by(SecurityAuditLog.created_at.desc()).limit(limit)
     ).all()
     return [
         AuditEventResponse(
-            id=item.id,
-            user_id=item.user_id,
-            event_type=item.event_type,
-            success=item.success,
-            ip_address=item.ip_address,
-            user_agent=item.user_agent,
-            details_json=item.details_json,
-            created_at=item.created_at,
+            id=event.id,
+            user_id=event.user_id,
+            user_name=user.full_name if user else None,
+            user_email=user.email if user else None,
+            event_type=event.event_type,
+            success=event.success,
+            ip_address=event.ip_address,
+            user_agent=event.user_agent,
+            details_json=event.details_json,
+            created_at=event.created_at,
         )
-        for item in events
+        for event, user in rows
     ]
