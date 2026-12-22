@@ -4,8 +4,10 @@ from jose import JWTError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.security import decode_access_token
 from app.db.session import get_db
+from app.models.auth import UserMFA
 from app.models.entities import Role, User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -24,6 +26,16 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.scalar(select(User).where(User.id == user_id))
     if user is None or not user.is_active:
         raise credentials_error
+
+    # Enforce mandatory MFA at the API boundary too. This prevents old
+    # access tokens or stale role changes from bypassing the login MFA flow.
+    role = db.get(Role, user.role_id)
+    if role is None:
+        raise credentials_error
+    if role.name in settings.mfa_required_roles:
+        mfa_record = db.get(UserMFA, user.id)
+        if mfa_record is None or not mfa_record.is_enabled:
+            raise credentials_error
     return user
 
 
