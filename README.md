@@ -45,3 +45,18 @@ If your SQL Server instance is named, include it in the host portion as appropri
 The backend owns business rules, authorization and all database access. The React frontend communicates with it through versioned REST endpoints under `/api/v1`.
 
 Never commit real passwords, tokens, or database credentials. Use environment variables for local configuration.
+
+
+## Authentication and security controls
+
+After the initial database schema, apply the versioned SQL Server migrations in order:
+- `database/sqlserver/007_authenticator_mfa.sql` – MFA enrollment and recovery-code storage.
+- `database/sqlserver/008_login_sessions_audit.sql` – login throttling, revocable sessions and security audit events.
+
+The MFA encryption key must remain private in the local `.env` file. Keep the same key for the lifetime of the encrypted MFA secrets.
+
+Password login is rate-limited using hashed account and account/IP identifiers. Defaults allow up to 10 failed attempts per account and 5 failed attempts for an account/IP pair within 15 minutes. Old attempt records are pruned after the configured retention period.
+
+Each successful login creates a server-side session associated with a unique token identifier. Protected API requests reject expired or revoked sessions. Users can inspect their active sessions through `GET /api/v1/auth/sessions`, revoke one of their sessions through `DELETE /api/v1/auth/sessions/{session_id}`, and end the current session through `POST /api/v1/auth/logout`.
+
+Security events are stored in `SecurityAuditLogs`. The administrator-only `GET /api/v1/auth/audit-events` endpoint returns the most recent events. Passwords, authenticator codes, recovery codes and raw login identifiers are never written to the audit log.
