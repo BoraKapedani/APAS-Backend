@@ -54,9 +54,9 @@ def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: 
     # password, or log out until the temporary password has been replaced.
     if user.must_change_password:
         allowed_paths = {
-            "/api/v1/auth/me",
-            "/api/v1/auth/change-password",
-            "/api/v1/auth/logout",
+            f"{settings.API_V1_PREFIX}/auth/me",
+            f"{settings.API_V1_PREFIX}/auth/change-password",
+            f"{settings.API_V1_PREFIX}/auth/logout",
         }
         if request.url.path not in allowed_paths:
             raise HTTPException(
