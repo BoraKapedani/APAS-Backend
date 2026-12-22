@@ -1,10 +1,14 @@
 import json
 
 import pyotp
+import pytest
 from cryptography.fernet import Fernet
+from jose import jwt
 
 from app.core.config import settings
 from app.core.mfa import consume_recovery_code, create_recovery_codes, decrypt_totp_secret, encrypt_totp_secret, hash_challenge_id, verify_totp
+from app.core.rate_limit import login_bucket_hashes, login_rate_limit_exceeded
+from app.core.security import create_access_token_with_jti, decode_access_token, hash_token_identifier
 
 
 def test_totp_secret_is_encrypted_and_round_trips(monkeypatch):
@@ -37,13 +41,43 @@ def test_challenge_identifier_is_hashed():
 
 
 def test_mfa_challenge_ticket_cannot_be_used_as_access_token(monkeypatch):
-    import pytest
-    from jose import JWTError
-
     from app.core.security import create_mfa_challenge_token, decode_access_token
 
     monkeypatch.setattr(settings, "JWT_SECRET_KEY", "ci-test-key-which-is-long-enough-for-signing")
     ticket, _ = create_mfa_challenge_token("42", "mfa_login")
 
-    with pytest.raises(JWTError):
+    with pytest.raises(jwt.JWTError):
         decode_access_token(ticket)
+
+
+def test_access_token_has_unique_jti_and_expiry(monkeypatch):
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "ci-test-key-which-is-long-enough-for-signing")
+    token1, jti1, expires1 = create_access_token_with_jti("42", "Administrator")
+    token2, jti2, _ = create_access_token_with_jti("42", "Administrator")
+    payload = decode_access_token(token1)
+
+    assert jti1 != jti2
+    assert payload["jti"] == jti1
+    assert payload["sub"] == "42"
+    assert expires1.tzinfo is not None
+
+
+def test_token_identifier_hash_is_one_way_and_stable():
+    assert hash_token_identifier("sample-jti") != "sample-jti"
+    assert hash_token_identifier("sample-jti") == hash_token_identifier("sample-jti")
+
+
+def test_login_rate_limit_hashes_are_stable_and_scoped():
+    email_hash, pair_hash = login_bucket_hashes("USER@example.com", "127.0.0.1")
+    assert email_hash == login_bucket_hashes(" user@example.com ", "127.0.0.1")[0]
+    assert pair_hash != login_bucket_hashes("user@example.com", "127.0.0.2")[1]
+    assert len(email_hash) == 64
+    assert len(pair_hash) == 64
+
+
+def test_login_rate_limit_thresholds(monkeypatch):
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_MAX_EMAIL", 10)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_MAX_PAIR", 5)
+    assert not login_rate_limit_exceeded(9, 4)
+    assert login_rate_limit_exceeded(10, 0)
+    assert login_rate_limit_exceeded(0, 5)
