@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import get_current_user, require_roles
 from app.db.session import get_db
 from app.models.academic import AcademicAnnouncement, CourseAssignment, Enrollment
-from app.models.entities import Course, Professor, Role, Student, User
+from app.models.entities import AcademicDirector, Course, Professor, Role, StudyProgram, Student, User
 from app.schemas.announcements import (
     AnnouncementCreate,
     AnnouncementResponse,
@@ -53,27 +53,46 @@ def _get_role(db: Session, user: User) -> Role:
     return role
 
 
-def _ensure_professor_course_access(
+def _ensure_course_access(
     db: Session, user: User, course_id: int, role_name: str
 ) -> None:
-    if role_name != "Professor":
-        return
+    if role_name == "Professor":
+        professor = db.scalar(select(Professor).where(Professor.user_id == user.id))
+        if professor is None:
+            raise HTTPException(status_code=404, detail="Professor profile not found.")
 
-    professor = db.scalar(select(Professor).where(Professor.user_id == user.id))
-    if professor is None:
-        raise HTTPException(status_code=404, detail="Professor profile not found.")
+        assigned = db.scalar(
+            select(CourseAssignment.id).where(
+                CourseAssignment.professor_id == professor.id,
+                CourseAssignment.course_id == course_id,
+            )
+        )
+        if assigned is None:
+            raise HTTPException(
+                status_code=403,
+                detail="You can publish only to courses assigned to you.",
+            )
 
-    assigned = db.scalar(
-        select(CourseAssignment.id).where(
-            CourseAssignment.professor_id == professor.id,
-            CourseAssignment.course_id == course_id,
+    elif role_name == "AcademicDirector":
+        director = db.scalar(
+            select(AcademicDirector).where(AcademicDirector.user_id == user.id)
         )
-    )
-    if assigned is None:
-        raise HTTPException(
-            status_code=403,
-            detail="You can publish only to courses assigned to you.",
+        if director is None:
+            raise HTTPException(
+                status_code=403,
+                detail="AcademicDirector profile is not assigned to a department.",
+            )
+
+        course_department_id = db.scalar(
+            select(StudyProgram.department_id)
+            .join(Course, Course.program_id == StudyProgram.id)
+            .where(Course.id == course_id)
         )
+        if course_department_id != director.department_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can publish only to courses in your department.",
+            )
 
 
 @router.get("/diagnostics", response_model=dict)
@@ -105,6 +124,46 @@ def announcement_diagnostics(
             status_code=503,
             detail="Could not inspect the APAS database. Check the backend log.",
         ) from exc
+
+
+@router.get("/options/courses", response_model=list[dict])
+def announcement_course_options(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles("Professor", "Administrator", "AcademicDirector")
+    ),
+):
+    """Return only the courses the current publisher is allowed to target."""
+    role = _get_role(db, current_user)
+    query = select(Course.id, Course.code, Course.name)
+
+    if role.name == "Professor":
+        professor = db.scalar(
+            select(Professor).where(Professor.user_id == current_user.id)
+        )
+        if professor is None:
+            raise HTTPException(status_code=404, detail="Professor profile not found.")
+        query = (
+            query.join(CourseAssignment, CourseAssignment.course_id == Course.id)
+            .where(CourseAssignment.professor_id == professor.id)
+            .distinct()
+        )
+    elif role.name == "AcademicDirector":
+        director = db.scalar(
+            select(AcademicDirector).where(AcademicDirector.user_id == current_user.id)
+        )
+        if director is None:
+            raise HTTPException(
+                status_code=403,
+                detail="AcademicDirector profile is not assigned to a department.",
+            )
+        query = (
+            query.join(StudyProgram, StudyProgram.id == Course.program_id)
+            .where(StudyProgram.department_id == director.department_id)
+        )
+
+    rows = db.execute(query.order_by(Course.name, Course.code)).all()
+    return [{"id": row.id, "code": row.code, "name": row.name} for row in rows]
 
 
 @router.get("", response_model=list[AnnouncementResponse])
@@ -159,7 +218,31 @@ def list_announcements(
                     AcademicAnnouncement.course_id.in_(course_ids),
                 )
             )
-        elif role.name not in {"Administrator", "AcademicDirector"}:
+        elif role.name == "AcademicDirector":
+            stage = "load academic director profile"
+            director = db.scalar(
+                select(AcademicDirector).where(
+                    AcademicDirector.user_id == current_user.id
+                )
+            )
+            if director is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="AcademicDirector profile is not assigned to a department.",
+                )
+            stage = "build department course filter"
+            course_ids = (
+                select(Course.id)
+                .join(StudyProgram, StudyProgram.id == Course.program_id)
+                .where(StudyProgram.department_id == director.department_id)
+            )
+            query = query.where(
+                or_(
+                    AcademicAnnouncement.course_id.is_(None),
+                    AcademicAnnouncement.course_id.in_(course_ids),
+                )
+            )
+        elif role.name != "Administrator":
             raise HTTPException(
                 status_code=403,
                 detail="You do not have permission to view announcements.",
@@ -205,11 +288,17 @@ def create_announcement(
 ):
     role = _get_role(db, current_user)
 
+    if role.name == "Professor" and payload.course_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Choose one of your assigned courses for this announcement.",
+        )
+
     if payload.course_id is not None:
         course = db.get(Course, payload.course_id)
         if course is None:
             raise HTTPException(status_code=404, detail="Course not found.")
-        _ensure_professor_course_access(
+        _ensure_course_access(
             db, current_user, payload.course_id, role.name
         )
 
@@ -279,6 +368,11 @@ def update_announcement(
 
     if "course_id" in changes:
         course_id = changes["course_id"]
+        if role.name == "Professor" and course_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail="A professor announcement must target one of your assigned courses.",
+            )
         if course_id is not None:
             if db.get(Course, course_id) is None:
                 raise HTTPException(status_code=404, detail="Course not found.")
