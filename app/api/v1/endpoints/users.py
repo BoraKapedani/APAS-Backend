@@ -11,7 +11,10 @@ from app.api.v1.deps import require_roles
 from app.core.security import get_password_hash
 from app.db.session import get_db
 from app.models.entities import Department, Professor, Role, Student, StudyProgram, User
-from app.schemas.users import (\n    ProvisionUserRequest, ProvisionedAccountResponse, StudentImportAccount,\n    StudentImportResponse, UserCreate, UserResponse, UserStatusUpdate, UserUpdate,\n)
+from app.schemas.users import (
+    ProvisionUserRequest, ProvisionedAccountResponse, StudentImportAccount,
+    StudentImportResponse, UserCreate, UserResponse, UserStatusUpdate, UserUpdate,
+)
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -23,6 +26,7 @@ def serialize_user(user: User, role: Role) -> UserResponse:
         email=user.email,
         role=role.name,
         is_active=user.is_active,
+        must_change_password=bool(getattr(user, "must_change_password", False)),
     )
 
 
@@ -226,6 +230,8 @@ async def import_students(
     try:
         text = content.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
+        if reader.fieldnames:
+            reader.fieldnames = [name.strip() if name else name for name in reader.fieldnames]
         required = {"full_name", "email", "student_number", "program_id", "enrollment_year"}
         if not reader.fieldnames or not required.issubset({name.strip() for name in reader.fieldnames if name}):
             raise ValueError("CSV headers must be: full_name,email,student_number,program_id,enrollment_year.")
