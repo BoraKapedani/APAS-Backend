@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from jose import JWTError
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user
@@ -152,14 +152,27 @@ def verify_mfa(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
         if timecode is None:
             _register_failed_mfa_attempt(db, record)
         recovery_codes, recovery_hashes = create_recovery_codes()
-        record.secret_encrypted = record.pending_secret_encrypted
-        record.pending_secret_encrypted = None
-        record.is_enabled = True
-        record.last_used_timecode = timecode
-        record.recovery_code_hashes = json.dumps(recovery_hashes, separators=(",", ":"))
-        record.failed_attempts = 0
-        record.locked_until = None
-        record.challenge_jti_hash = None
+        result = db.execute(
+            update(UserMFA)
+            .where(
+                UserMFA.user_id == user.id,
+                UserMFA.challenge_jti_hash == hash_challenge_id(ticket_data["jti"]),
+                UserMFA.is_enabled == False,
+            )
+            .values(
+                secret_encrypted=record.pending_secret_encrypted,
+                pending_secret_encrypted=None,
+                is_enabled=True,
+                last_used_timecode=timecode,
+                recovery_code_hashes=json.dumps(recovery_hashes, separators=(",", ":")),
+                failed_attempts=0,
+                locked_until=None,
+                challenge_jti_hash=None,
+            )
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=401, detail="MFA setup session expired or was already used.")
         db.commit()
         role = db.get(Role, user.role_id)
         if role is None:
@@ -171,18 +184,49 @@ def verify_mfa(payload: MFAVerifyRequest, db: Session = Depends(get_db)):
     secret = decrypt_totp_secret(record.secret_encrypted)
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
-        if record.last_used_timecode is not None and timecode <= record.last_used_timecode:
-            _register_failed_mfa_attempt(db, record)
-        record.last_used_timecode = timecode
+        result = db.execute(
+            update(UserMFA)
+            .where(
+                UserMFA.user_id == user.id,
+                UserMFA.is_enabled == True,
+                UserMFA.challenge_jti_hash == hash_challenge_id(ticket_data["jti"]),
+                or_(
+                    UserMFA.last_used_timecode.is_(None),
+                    UserMFA.last_used_timecode < timecode,
+                ),
+            )
+            .values(
+                last_used_timecode=timecode,
+                failed_attempts=0,
+                locked_until=None,
+                challenge_jti_hash=None,
+            )
+        )
     else:
         updated_hashes = consume_recovery_code(payload.code, record.recovery_code_hashes)
         if updated_hashes is None:
             _register_failed_mfa_attempt(db, record)
-        record.recovery_code_hashes = updated_hashes
+        result = db.execute(
+            update(UserMFA)
+            .where(
+                UserMFA.user_id == user.id,
+                UserMFA.is_enabled == True,
+                UserMFA.challenge_jti_hash == hash_challenge_id(ticket_data["jti"]),
+                UserMFA.recovery_code_hashes == record.recovery_code_hashes,
+            )
+            .values(
+                recovery_code_hashes=updated_hashes,
+                failed_attempts=0,
+                locked_until=None,
+                challenge_jti_hash=None,
+            )
+        )
 
-    record.failed_attempts = 0
-    record.locked_until = None
-    record.challenge_jti_hash = None
+    # The conditional UPDATE makes both the one-time challenge and its
+    # TOTP timecode/recovery code single-use, including across API workers.
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=401, detail="This verification code or MFA session was already used.")
     db.commit()
     role = db.get(Role, user.role_id)
     if role is None:
