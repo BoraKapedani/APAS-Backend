@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
@@ -17,24 +18,35 @@ def get_password_hash(password: str) -> str:
 
 
 def create_access_token(subject: str, role: str) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(
-        minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
-    )
-    payload = {
-        "sub": subject,
-        "role": role,
-        "exp": expires_at,
-    }
-    return jwt.encode(
-        payload,
-        settings.JWT_SECRET_KEY,
-        algorithm=settings.JWT_ALGORITHM,
-    )
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    payload = {"sub": subject, "role": role, "typ": "access", "exp": expires_at}
+    return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def create_mfa_challenge_token(subject: str, purpose: str) -> tuple[str, str]:
+    if purpose not in {"mfa_login", "mfa_setup"}:
+        raise ValueError("Unsupported MFA challenge purpose.")
+    challenge_id = secrets.token_urlsafe(24)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.MFA_CHALLENGE_EXPIRE_MINUTES)
+    payload = {"sub": subject, "typ": "mfa_challenge", "purpose": purpose, "jti": challenge_id, "exp": expires_at}
+    token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    return token, challenge_id
+
+
+def decode_mfa_challenge_token(token: str) -> dict:
+    payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+    if payload.get("typ") != "mfa_challenge":
+        raise JWTError("Not an MFA challenge token.")
+    if payload.get("purpose") not in {"mfa_login", "mfa_setup"}:
+        raise JWTError("Unsupported MFA challenge purpose.")
+    if not payload.get("jti") or not payload.get("sub"):
+        raise JWTError("Incomplete MFA challenge token.")
+    return payload
 
 
 def decode_access_token(token: str) -> dict:
-    return jwt.decode(
-        token,
-        settings.JWT_SECRET_KEY,
-        algorithms=[settings.JWT_ALGORITHM],
-    )
+    payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+    # Existing access tokens without typ remain valid until their short expiry.
+    if payload.get("typ", "access") != "access":
+        raise JWTError("Not an access token.")
+    return payload
