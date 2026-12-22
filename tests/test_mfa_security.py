@@ -34,3 +34,16 @@ def test_recovery_codes_are_hashed_and_single_use():
 def test_challenge_identifier_is_hashed():
     assert hash_challenge_id("sample-challenge") != "sample-challenge"
     assert hash_challenge_id("sample-challenge") == hash_challenge_id("sample-challenge")
+
+
+def test_mfa_challenge_ticket_cannot_be_used_as_access_token(monkeypatch):
+    import pytest
+    from jose import JWTError
+
+    from app.core.security import create_mfa_challenge_token, decode_access_token
+
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "ci-test-key-which-is-long-enough-for-signing")
+    ticket, _ = create_mfa_challenge_token("42", "mfa_login")
+
+    with pytest.raises(JWTError):
+        decode_access_token(ticket)
