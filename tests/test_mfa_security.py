@@ -83,6 +83,14 @@ def test_login_rate_limit_thresholds(monkeypatch):
     assert login_rate_limit_exceeded(0, 5)
 
 
+def test_login_bucket_fingerprints_depend_on_server_secret(monkeypatch):
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "first-secret-key")
+    first = login_bucket_hashes("user@example.com", "127.0.0.1")
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "second-secret-key")
+    second = login_bucket_hashes("user@example.com", "127.0.0.1")
+    assert first != second
+
+
 def test_security_auth_router_registers_session_and_audit_endpoints():
     from app.api.v1.endpoints.auth import router
 
