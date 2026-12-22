@@ -26,12 +26,15 @@ from app.db.session import get_db
 from app.models.auth import LoginAttempt, SecurityAuditLog, UserMFA, UserSession
 from app.models.entities import Role, User
 from app.schemas.auth import (
-    AuditEventResponse, LogoutResponse, MFASetupRequest, MFASetupResponse,
-    MFAVerifyRequest, SessionResponse, TokenResponse, UserResponse,
+    AuditEventResponse, LogoutResponse, MFAOptionalDisableRequest,
+    MFAOptionalEnableRequest, MFAOptionalEnableResponse, MFAOptionalSetupRequest,
+    MFASetupRequest, MFASetupResponse, MFAStatusResponse, MFAVerifyRequest,
+    SessionResponse, TokenResponse, UserResponse,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+OPTIONAL_MFA_ROLES = {"Student", "Professor"}
 
 
 def _now_utc_naive() -> datetime:
@@ -400,6 +403,207 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
     if role is None:
         raise HTTPException(status_code=403, detail="The user account has no valid role.")
     return _create_login_response(db, user, role, request, "password+mfa")
+
+
+def _require_optional_mfa_role(db: Session, user: User) -> Role:
+    role = db.get(Role, user.role_id)
+    if role is None or role.name not in OPTIONAL_MFA_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Optional MFA settings are available only to students and professors.",
+        )
+    return role
+
+
+def _recovery_codes_remaining(record: UserMFA | None) -> int:
+    if record is None:
+        return 0
+    try:
+        hashes = json.loads(record.recovery_code_hashes or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return 0
+    return sum(1 for value in hashes if isinstance(value, str))
+
+
+@router.get("/mfa/status", response_model=MFAStatusResponse)
+def get_optional_mfa_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MFAStatusResponse:
+    role = _require_optional_mfa_role(db, current_user)
+    record = db.get(UserMFA, current_user.id)
+    return MFAStatusResponse(
+        enabled=bool(record and record.is_enabled),
+        role=role.name,
+        required=False,
+        recovery_codes_remaining=_recovery_codes_remaining(record),
+    )
+
+
+@router.post("/mfa/optional/setup", response_model=MFASetupResponse)
+def setup_optional_mfa(
+    payload: MFAOptionalSetupRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MFASetupResponse:
+    _require_optional_mfa_role(db, current_user)
+    record = _get_or_create_mfa(db, current_user.id)
+    _check_mfa_lock(db, record, current_user, request)
+
+    if record.is_enabled:
+        raise HTTPException(status_code=409, detail="MFA is already enabled for this account.")
+    if not verify_password(payload.password, current_user.password_hash):
+        _register_failed_mfa_attempt(db, record, current_user, request)
+
+    try:
+        _fernet()
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    secret = new_totp_secret()
+    record.pending_secret_encrypted = encrypt_totp_secret(secret)
+    record.challenge_jti_hash = None
+    record.failed_attempts = 0
+    record.locked_until = None
+    _audit(db, request, "mfa_optional_setup_started", True, current_user.id)
+    db.commit()
+
+    uri = provisioning_uri(secret, current_user.email)
+    return MFASetupResponse(
+        issuer=settings.MFA_ISSUER,
+        account=current_user.email,
+        manual_secret=secret,
+        qr_code_data_uri=provisioning_qr_data_uri(uri),
+        message="Scan the QR code with an authenticator app, then enter its current six-digit code to enable MFA.",
+    )
+
+
+@router.post("/mfa/optional/enable", response_model=MFAOptionalEnableResponse)
+def enable_optional_mfa(
+    payload: MFAOptionalEnableRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MFAOptionalEnableResponse:
+    _require_optional_mfa_role(db, current_user)
+    record = db.get(UserMFA, current_user.id)
+    if record is None or record.is_enabled or not record.pending_secret_encrypted:
+        raise HTTPException(status_code=409, detail="Start MFA setup before enabling it.")
+
+    _check_mfa_lock(db, record, current_user, request)
+    if not verify_password(payload.password, current_user.password_hash):
+        _register_failed_mfa_attempt(db, record, current_user, request)
+
+    secret = decrypt_totp_secret(record.pending_secret_encrypted)
+    timecode = verify_totp(secret, payload.code)
+    if timecode is None:
+        _register_failed_mfa_attempt(db, record, current_user, request)
+
+    recovery_codes, recovery_hashes = create_recovery_codes()
+    result = db.execute(
+        update(UserMFA)
+        .where(
+            UserMFA.user_id == current_user.id,
+            UserMFA.is_enabled == False,
+            UserMFA.pending_secret_encrypted == record.pending_secret_encrypted,
+        )
+        .values(
+            secret_encrypted=record.pending_secret_encrypted,
+            pending_secret_encrypted=None,
+            is_enabled=True,
+            last_used_timecode=timecode,
+            recovery_code_hashes=json.dumps(recovery_hashes, separators=(",", ":")),
+            failed_attempts=0,
+            locked_until=None,
+            challenge_jti_hash=None,
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="MFA setup changed or was already completed. Start setup again.")
+
+    _audit(db, request, "mfa_enabled", True, current_user.id, {"method": "self_service"})
+    db.commit()
+    return MFAOptionalEnableResponse(
+        enabled=True,
+        recovery_codes=recovery_codes,
+        message="MFA is enabled. Save these recovery codes somewhere safe; each code can be used only once.",
+    )
+
+
+@router.post("/mfa/optional/disable", response_model=LogoutResponse)
+def disable_optional_mfa(
+    payload: MFAOptionalDisableRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> LogoutResponse:
+    _require_optional_mfa_role(db, current_user)
+    record = db.get(UserMFA, current_user.id)
+    if record is None or not record.is_enabled or not record.secret_encrypted:
+        raise HTTPException(status_code=409, detail="MFA is not enabled for this account.")
+
+    _check_mfa_lock(db, record, current_user, request)
+    if not verify_password(payload.password, current_user.password_hash):
+        _register_failed_mfa_attempt(db, record, current_user, request)
+
+    secret = decrypt_totp_secret(record.secret_encrypted)
+    timecode = verify_totp(secret, payload.code)
+    if timecode is not None:
+        if record.last_used_timecode is not None and timecode <= record.last_used_timecode:
+            _register_failed_mfa_attempt(db, record, current_user, request)
+        result = db.execute(
+            update(UserMFA)
+            .where(
+                UserMFA.user_id == current_user.id,
+                UserMFA.is_enabled == True,
+                UserMFA.secret_encrypted == record.secret_encrypted,
+                or_(UserMFA.last_used_timecode.is_(None), UserMFA.last_used_timecode < timecode),
+            )
+            .values(
+                secret_encrypted=None,
+                pending_secret_encrypted=None,
+                is_enabled=False,
+                last_used_timecode=None,
+                recovery_code_hashes="[]",
+                failed_attempts=0,
+                locked_until=None,
+                challenge_jti_hash=None,
+            )
+        )
+    else:
+        updated_hashes = consume_recovery_code(payload.code, record.recovery_code_hashes)
+        if updated_hashes is None:
+            _register_failed_mfa_attempt(db, record, current_user, request)
+        result = db.execute(
+            update(UserMFA)
+            .where(
+                UserMFA.user_id == current_user.id,
+                UserMFA.is_enabled == True,
+                UserMFA.secret_encrypted == record.secret_encrypted,
+                UserMFA.recovery_code_hashes == record.recovery_code_hashes,
+            )
+            .values(
+                secret_encrypted=None,
+                pending_secret_encrypted=None,
+                is_enabled=False,
+                last_used_timecode=None,
+                recovery_code_hashes="[]",
+                failed_attempts=0,
+                locked_until=None,
+                challenge_jti_hash=None,
+            )
+        )
+
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="MFA settings changed. Refresh the page and try again.")
+
+    _audit(db, request, "mfa_disabled", True, current_user.id, {"method": "self_service"})
+    db.commit()
+    return LogoutResponse(message="MFA has been disabled for this account.")
 
 
 @router.get("/me", response_model=UserResponse)

@@ -39,6 +39,33 @@ class MFASetupResponse(BaseModel):
     message: str
 
 
+class MFAStatusResponse(BaseModel):
+    enabled: bool
+    role: str
+    required: bool = False
+    recovery_codes_remaining: int = 0
+
+
+class MFAOptionalSetupRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class MFAOptionalEnableRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MFAOptionalDisableRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MFAOptionalEnableResponse(BaseModel):
+    enabled: bool
+    recovery_codes: list[str]
+    message: str
+
+
 class SessionResponse(BaseModel):
     session_id: str
     created_at: datetime
