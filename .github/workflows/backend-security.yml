@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feature/optional-mfa-student-professor]
 
 jobs:
   test:
@@ -23,4 +23,4 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q app tests
       - name: Run unit tests
-        run: pytest -q tests/test_academic_semester_mapping.py tests/test_mfa_security.py
+        run: pytest -q tests/test_academic_semester_mapping.py tests/test_mfa_security.py tests/test_account_provisioning.py
