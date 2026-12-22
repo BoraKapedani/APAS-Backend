@@ -343,16 +343,17 @@ def get_planning_options(
     ),
 ):
     role = _role_name(db, current_user)
+    # Keep the options lookup independent of the Departments table.
+    # Professor.department_id and StudyProgram.department_id already provide
+    # the scope needed for role filtering and course matching.
     professors_query = (
-        select(Professor, User, Department)
+        select(Professor, User)
         .join(User, User.id == Professor.user_id)
-        .join(Department, Department.id == Professor.department_id)
         .where(User.is_active.is_(True))
     )
     courses_query = (
-        select(Course, StudyProgram, Department)
+        select(Course, StudyProgram)
         .join(StudyProgram, StudyProgram.id == Course.program_id)
-        .join(Department, Department.id == StudyProgram.department_id)
     )
     if role == "AcademicDirector":
         director = _director(db, current_user)
@@ -360,7 +361,7 @@ def get_planning_options(
             Professor.department_id == director.department_id
         )
         courses_query = courses_query.where(
-            Department.id == director.department_id
+            StudyProgram.department_id == director.department_id
         )
 
     professors = db.execute(
@@ -380,24 +381,22 @@ def get_planning_options(
             {
                 "id": professor.id,
                 "full_name": user.full_name,
-                "department_id": department.id,
-                "department_name": department.name,
+                "department_id": professor.department_id,
             }
-            for professor, user, department in professors
+            for professor, user in professors
         ],
         "courses": [
             {
                 "id": course.id,
                 "program_id": program.id,
                 "program_name": program.name,
-                "department_id": department.id,
-                "department_name": department.name,
+                "department_id": program.department_id,
                 "code": course.code,
                 "name": course.name,
                 "credits": course.credits,
                 "semester_number": course.semester_number,
             }
-            for course, program, department in courses
+            for course, program in courses
         ],
         "semesters": [
             {
