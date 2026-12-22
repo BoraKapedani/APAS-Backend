@@ -25,6 +25,7 @@ class AssignmentResponse(BaseModel):
     semester_id: int
     semester_number: int
     academic_year: str
+    has_linked_records: bool = False
 
 
 class ScheduleCreate(BaseModel):
