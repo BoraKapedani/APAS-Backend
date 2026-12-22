@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user, require_roles
+from app.core.academic import academic_term_number
 from app.db.session import get_db
 from app.models.academic import CourseAssignment, Enrollment, Grade
 from app.models.entities import (
@@ -146,8 +147,15 @@ def create_enrollment(
         raise HTTPException(status_code=404, detail="Semester not found.")
     if course.program_id != student.program_id:
         raise HTTPException(status_code=400, detail="Course does not belong to the student's study program.")
-    if course.semester_number != semester.number:
-        raise HTTPException(status_code=400, detail="Course does not belong to the selected semester.")
+    expected_term = academic_term_number(course.semester_number)
+    if semester.number != expected_term:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Course curriculum semester {course.semester_number} must be "
+                f"enrolled in academic-year semester {expected_term}."
+            ),
+        )
 
     duplicate = db.scalar(
         select(Enrollment.id).where(
@@ -195,8 +203,15 @@ def update_enrollment(
     student = db.get(Student, enrollment.student_id)
     if course.program_id != student.program_id:
         raise HTTPException(status_code=400, detail="Course does not belong to the student's study program.")
-    if course.semester_number != semester.number:
-        raise HTTPException(status_code=400, detail="Course does not belong to the selected semester.")
+    expected_term = academic_term_number(course.semester_number)
+    if semester.number != expected_term:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Course curriculum semester {course.semester_number} must be "
+                f"enrolled in academic-year semester {expected_term}."
+            ),
+        )
 
     enrollment.course_id = course.id
     enrollment.semester_id = semester.id
