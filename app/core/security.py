@@ -1,5 +1,6 @@
 import secrets
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -17,10 +18,31 @@ def get_password_hash(password: str) -> str:
     return password_context.hash(password)
 
 
+def hash_token_identifier(value: str) -> str:
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def create_access_token_with_jti(subject: str, role: str) -> tuple[str, str, datetime]:
+    issued_at = datetime.now(timezone.utc)
+    expires_at = issued_at + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    token_id = secrets.token_urlsafe(32)
+    payload = {
+        "sub": subject,
+        "role": role,
+        "typ": "access",
+        "jti": token_id,
+        "iat": issued_at,
+        "exp": expires_at,
+    }
+    token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    return token, token_id, expires_at
+
+
 def create_access_token(subject: str, role: str) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {"sub": subject, "role": role, "typ": "access", "exp": expires_at}
-    return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    # Kept as a compatibility helper. New login flows should persist the JTI
+    # using create_access_token_with_jti before returning the token.
+    token, _, _ = create_access_token_with_jti(subject, role)
+    return token
 
 
 def create_mfa_challenge_token(subject: str, purpose: str) -> tuple[str, str]:
@@ -46,7 +68,6 @@ def decode_mfa_challenge_token(token: str) -> dict:
 
 def decode_access_token(token: str) -> dict:
     payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-    # Existing access tokens without typ remain valid until their short expiry.
     if payload.get("typ", "access") != "access":
         raise JWTError("Not an access token.")
     return payload
