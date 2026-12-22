@@ -150,13 +150,23 @@ def _create_login_response(
     recovery_codes: list[str] | None = None,
 ) -> TokenResponse:
     token, token_id, expires_at = create_access_token_with_jti(str(user.id), role.name)
+    now = _now_utc_naive()
+    session_retention_cutoff = now - timedelta(days=7)
+    db.execute(
+        delete(UserSession).where(
+            or_(
+                UserSession.expires_at < session_retention_cutoff,
+                UserSession.revoked_at < session_retention_cutoff,
+            )
+        )
+    )
     ip_address, user_agent = _request_context(request)
     db.add(
         UserSession(
             session_id=secrets.token_urlsafe(24),
             token_jti_hash=hash_token_identifier(token_id),
             user_id=user.id,
-            created_at=_now_utc_naive(),
+            created_at=now,
             expires_at=expires_at.astimezone(timezone.utc).replace(tzinfo=None),
             ip_address=ip_address,
             user_agent=user_agent,
