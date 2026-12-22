@@ -118,7 +118,7 @@ def list_announcements(
     try:
         role = _get_role(db, current_user)
         query = select(AcademicAnnouncement).where(
-            AcademicAnnouncement.is_active.is_(True)
+            AcademicAnnouncement.is_active == True
         )
 
         if role.name == "Student":
