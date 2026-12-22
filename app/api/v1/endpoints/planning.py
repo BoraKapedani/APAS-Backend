@@ -1,8 +1,9 @@
 from datetime import date, time
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user, require_roles
@@ -38,6 +39,7 @@ from app.schemas.planning import (
 )
 
 router = APIRouter(prefix="/planning", tags=["Academic Planning"])
+logger = logging.getLogger(__name__)
 
 DAYS = {
     1: "E Hënë",
@@ -343,18 +345,48 @@ def get_planning_options(
     ),
 ):
     role = _role_name(db, current_user)
-    # Keep the options lookup independent of the Departments table.
-    # Professor.department_id and StudyProgram.department_id already provide
-    # the scope needed for role filtering and course matching.
+
+    # Keep each query separate so one missing/incompatible table does not
+    # hide which part of the planning options failed.
+    def load_rows(stage: str, statement):
+        try:
+            return db.execute(statement).all()
+        except SQLAlchemyError as exc:
+            logger.exception("Failed loading planning options stage: %s", stage)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Planning options could not load {stage}. Check the backend log.",
+            ) from exc
+
     professors_query = (
-        select(Professor, User)
+        select(Professor.id, User.full_name, Professor.department_id)
         .join(User, User.id == Professor.user_id)
         .where(User.is_active.is_(True))
     )
     courses_query = (
-        select(Course, StudyProgram)
+        select(
+            Course.id,
+            Course.program_id,
+            StudyProgram.name,
+            StudyProgram.department_id,
+            Course.code,
+            Course.name,
+            Course.credits,
+            Course.semester_number,
+        )
         .join(StudyProgram, StudyProgram.id == Course.program_id)
     )
+    semesters_query = (
+        select(
+            Semester.id,
+            Semester.academic_year_id,
+            AcademicYear.label,
+            Semester.number,
+            AcademicYear.is_current,
+        )
+        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+    )
+
     if role == "AcademicDirector":
         director = _director(db, current_user)
         professors_query = professors_query.where(
@@ -364,52 +396,68 @@ def get_planning_options(
             StudyProgram.department_id == director.department_id
         )
 
-    professors = db.execute(
-        professors_query.order_by(User.full_name)
-    ).all()
-    courses = db.execute(
-        courses_query.order_by(StudyProgram.name, Course.semester_number, Course.name)
-    ).all()
-    semesters = db.execute(
-        select(Semester, AcademicYear)
-        .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
-        .order_by(AcademicYear.label.desc(), Semester.number)
-    ).all()
+    professors = load_rows(
+        "professors", professors_query.order_by(User.full_name)
+    )
+    courses = load_rows(
+        "courses",
+        courses_query.order_by(
+            StudyProgram.name, Course.semester_number, Course.name
+        ),
+    )
+    semesters = load_rows(
+        "semesters",
+        semesters_query.order_by(AcademicYear.label.desc(), Semester.number),
+    )
 
     return {
         "professors": [
             {
-                "id": professor.id,
-                "full_name": user.full_name,
-                "department_id": professor.department_id,
+                "id": professor_id,
+                "full_name": full_name,
+                "department_id": department_id,
             }
-            for professor, user in professors
+            for professor_id, full_name, department_id in professors
         ],
         "courses": [
             {
-                "id": course.id,
-                "program_id": program.id,
-                "program_name": program.name,
-                "department_id": program.department_id,
-                "code": course.code,
-                "name": course.name,
-                "credits": course.credits,
-                "semester_number": course.semester_number,
+                "id": course_id,
+                "program_id": program_id,
+                "program_name": program_name,
+                "department_id": department_id,
+                "code": code,
+                "name": course_name,
+                "credits": credits,
+                "semester_number": semester_number,
             }
-            for course, program in courses
+            for (
+                course_id,
+                program_id,
+                program_name,
+                department_id,
+                code,
+                course_name,
+                credits,
+                semester_number,
+            ) in courses
         ],
         "semesters": [
             {
-                "id": semester.id,
-                "academic_year_id": year.id,
-                "academic_year": year.label,
-                "number": semester.number,
-                "is_current": year.is_current,
+                "id": semester_id,
+                "academic_year_id": academic_year_id,
+                "academic_year": academic_year,
+                "number": semester_number,
+                "is_current": is_current,
             }
-            for semester, year in semesters
+            for (
+                semester_id,
+                academic_year_id,
+                academic_year,
+                semester_number,
+                is_current,
+            ) in semesters
         ],
     }
-
 
 @router.get("/assignments", response_model=list[AssignmentResponse])
 def list_assignments(
