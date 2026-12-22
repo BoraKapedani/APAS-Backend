@@ -25,6 +25,15 @@ The API applies authorization and department/enrollment filters on the server. H
 6. Student sees only timetable sessions and published exams for the exact courses and semesters in their enrollments.
 7. When a schedule changes, the administrator/director removes the old schedule entry and adds the corrected one. Cancelled exams remain recorded for audit/history.
 
+## Semester mapping
+
+`Courses.semester_number` represents the position of a course in the study programme (for example 1 through 6). `Semesters.number` represents the term within one academic year and is therefore 1 or 2. The mapping is:
+
+- Curriculum semesters 1, 3, 5, ... map to academic-year semester 1.
+- Curriculum semesters 2, 4, 6, ... map to academic-year semester 2.
+
+The same mapping is applied when creating course assignments and student enrollments, and in their frontend selectors.
+
 ## Conflict validation
 
 When a schedule or exam is created or edited, the API checks for overlapping periods in the same semester:
