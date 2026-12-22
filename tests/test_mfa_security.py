@@ -99,3 +99,29 @@ def test_security_auth_router_registers_session_and_audit_endpoints():
     assert "/auth/sessions" in paths
     assert "/auth/sessions/{session_id}" in paths
     assert "/auth/audit-events" in paths
+
+
+
+def test_optional_mfa_routes_are_registered():
+    from app.api.v1.endpoints.auth import router
+
+    paths = {route.path for route in router.routes}
+    assert "/auth/mfa/status" in paths
+    assert "/auth/mfa/optional/setup" in paths
+    assert "/auth/mfa/optional/enable" in paths
+    assert "/auth/mfa/optional/disable" in paths
+
+
+def test_optional_mfa_schemas_validate_password_and_code_lengths():
+    from pydantic import ValidationError
+
+    from app.schemas.auth import MFAOptionalDisableRequest, MFAOptionalEnableRequest, MFAOptionalSetupRequest
+
+    assert MFAOptionalSetupRequest(password="correct-password")
+    assert MFAOptionalEnableRequest(password="correct-password", code="123456")
+    assert MFAOptionalDisableRequest(password="correct-password", code="123456")
+
+    with pytest.raises(ValidationError):
+        MFAOptionalSetupRequest(password="")
+    with pytest.raises(ValidationError):
+        MFAOptionalEnableRequest(password="correct-password", code="123")
