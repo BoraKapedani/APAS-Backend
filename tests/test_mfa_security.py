@@ -3,7 +3,7 @@ import json
 import pyotp
 import pytest
 from cryptography.fernet import Fernet
-from jose import jwt
+from jose import JWTError
 
 from app.core.config import settings
 from app.core.mfa import consume_recovery_code, create_recovery_codes, decrypt_totp_secret, encrypt_totp_secret, hash_challenge_id, verify_totp
@@ -46,7 +46,7 @@ def test_mfa_challenge_ticket_cannot_be_used_as_access_token(monkeypatch):
     monkeypatch.setattr(settings, "JWT_SECRET_KEY", "ci-test-key-which-is-long-enough-for-signing")
     ticket, _ = create_mfa_challenge_token("42", "mfa_login")
 
-    with pytest.raises(jwt.JWTError):
+    with pytest.raises(JWTError):
         decode_access_token(ticket)
 
 
