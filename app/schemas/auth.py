@@ -9,6 +9,7 @@ class UserResponse(BaseModel):
     email: str
     role: str
     is_active: bool
+    must_change_password: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -91,3 +92,8 @@ class AuditEventResponse(BaseModel):
     user_agent: str | None = None
     details_json: str | None = None
     created_at: datetime
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=72)
