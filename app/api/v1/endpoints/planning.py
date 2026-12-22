@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user, require_roles
+from app.core.academic import academic_term_number
 from app.db.session import get_db
 from app.models.academic import (
     AcademicExam,
@@ -329,10 +330,14 @@ def _validate_assignment_payload(
         raise HTTPException(status_code=404, detail="Course not found.")
     if semester is None:
         raise HTTPException(status_code=404, detail="Semester not found.")
-    if course.semester_number != semester.number:
+    expected_term = academic_term_number(course.semester_number)
+    if semester.number != expected_term:
         raise HTTPException(
             status_code=422,
-            detail="The course semester number does not match the selected semester.",
+            detail=(
+                f"Course curriculum semester {course.semester_number} belongs "
+                f"to academic-year semester {expected_term}, not {semester.number}."
+            ),
         )
     return professor, course, semester
 
