@@ -257,7 +257,7 @@ def _has_time_overlap(
     )
     if model is AcademicSchedule:
         query = query.where(
-            model.is_active.is_(True),
+            model.is_active == True  # SQL Server BIT comparison,
             model.day_of_week == day_of_week,
         )
     else:
@@ -305,7 +305,7 @@ def _has_time_overlap(
     )
     if model is AcademicSchedule:
         student_conflicts = student_conflicts.where(
-            model.is_active.is_(True),
+            model.is_active == True  # SQL Server BIT comparison,
             model.day_of_week == day_of_week,
         )
     else:
@@ -366,7 +366,7 @@ def get_planning_options(
     professors_query = (
         select(Professor.id, User.full_name, Professor.department_id)
         .join(User, User.id == Professor.user_id)
-        .where(User.is_active.is_(True))
+        .where(User.is_active == True  # SQL Server BIT comparison)
     )
     courses_query = (
         select(
@@ -584,7 +584,7 @@ def list_schedule(
     current_user: User = Depends(get_current_user),
 ):
     role = _role_name(db, current_user)
-    query = _schedule_query().where(AcademicSchedule.is_active.is_(True))
+    query = _schedule_query().where(AcademicSchedule.is_active == True  # SQL Server BIT comparison)
     if semester_id is not None:
         query = query.where(CourseAssignment.semester_id == semester_id)
 
