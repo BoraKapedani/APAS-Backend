@@ -19,13 +19,14 @@ from app.core.mfa import (
 from app.core.rate_limit import login_bucket_hashes, login_rate_limit_exceeded
 from app.core.security import (
     create_access_token_with_jti, create_mfa_challenge_token,
-    decode_access_token, decode_mfa_challenge_token,
+    decode_access_token, decode_mfa_challenge_token, get_password_hash,
     hash_token_identifier, verify_password,
 )
 from app.db.session import get_db
 from app.models.auth import LoginAttempt, SecurityAuditLog, UserMFA, UserSession
 from app.models.entities import Role, User
 from app.schemas.auth import (
+    ChangePasswordRequest,
     AuditEventResponse, LogoutResponse, MFAOptionalDisableRequest,
     MFAOptionalEnableRequest, MFAOptionalEnableResponse, MFAOptionalSetupRequest,
     MFASetupRequest, MFASetupResponse, MFAStatusResponse, MFAVerifyRequest,
@@ -72,7 +73,7 @@ def _audit(
 
 
 def _user_response(user: User, role: Role) -> UserResponse:
-    return UserResponse(id=user.id, full_name=user.full_name, email=user.email, role=role.name, is_active=user.is_active)
+    return UserResponse(id=user.id, full_name=user.full_name, email=user.email, role=role.name, is_active=user.is_active, must_change_password=bool(getattr(user, "must_change_password", False)))
 
 
 def _get_or_create_mfa(db: Session, user_id: int) -> UserMFA:
@@ -751,3 +752,38 @@ def list_audit_events(
         )
         for event, user in rows
     ]
+
+
+
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        _audit(db, request, "password_change_failed", False, current_user.id, {"reason": "invalid_current_password"})
+        db.commit()
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if verify_password(payload.new_password, current_user.password_hash):
+        raise HTTPException(status_code=422, detail="Choose a password different from the temporary password.")
+
+    current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.must_change_password = False
+
+    token_payload = decode_access_token(token)
+    current_token_hash = hash_token_identifier(token_payload["jti"])
+    db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == current_user.id,
+            UserSession.token_jti_hash != current_token_hash,
+            UserSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now_utc_naive())
+    )
+    _audit(db, request, "password_changed", True, current_user.id, {"first_login": True})
+    db.commit()
+    return {"message": "Password changed successfully. You can now use APAS."}
