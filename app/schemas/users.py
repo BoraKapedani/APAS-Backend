@@ -56,7 +56,6 @@ class UserUpdate(BaseModel):
 
 class UserStatusUpdate(BaseModel):
     is_active: bool
-    must_change_password: bool = False
 
 
 class UserResponse(BaseModel):
@@ -67,6 +66,7 @@ class UserResponse(BaseModel):
     email: str
     role: str
     is_active: bool
+    must_change_password: bool = False
 
 
 class ProvisionUserRequest(BaseModel):
