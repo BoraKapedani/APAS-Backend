@@ -2,7 +2,7 @@ from datetime import date, time
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -80,8 +80,27 @@ def _director(db: Session, user: User) -> AcademicDirector:
 
 
 def _assignment_query():
+    has_schedule = (
+        select(AcademicSchedule.id)
+        .where(AcademicSchedule.course_assignment_id == CourseAssignment.id)
+        .exists()
+    )
+    has_exam = (
+        select(AcademicExam.id)
+        .where(AcademicExam.course_assignment_id == CourseAssignment.id)
+        .exists()
+    )
     return (
-        select(CourseAssignment, Professor, User, Course, Semester, AcademicYear)
+        select(
+            CourseAssignment,
+            Professor,
+            User,
+            Course,
+            Semester,
+            AcademicYear,
+            case((has_schedule, 1), else_=0).label("has_schedule_records"),
+            case((has_exam, 1), else_=0).label("has_exam_records"),
+        )
         .join(Professor, Professor.id == CourseAssignment.professor_id)
         .join(User, User.id == Professor.user_id)
         .join(Course, Course.id == CourseAssignment.course_id)
@@ -91,7 +110,10 @@ def _assignment_query():
 
 
 def _assignment_response(row) -> AssignmentResponse:
-    assignment, professor, user, course, semester, year = row
+    (
+        assignment, professor, user, course, semester, year,
+        has_schedule_records, has_exam_records,
+    ) = row
     return AssignmentResponse(
         id=assignment.id,
         professor_id=professor.id,
@@ -102,6 +124,7 @@ def _assignment_response(row) -> AssignmentResponse:
         semester_id=semester.id,
         semester_number=semester.number,
         academic_year=year.label,
+        has_linked_records=bool(has_schedule_records or has_exam_records),
     )
 
 
@@ -570,7 +593,7 @@ def delete_assignment(
     if has_schedule is not None or has_exam is not None:
         raise HTTPException(
             status_code=409,
-            detail="Remove or cancel its timetable and exam records before deleting this assignment.",
+            detail="This assignment has linked timetable or exam records and cannot be deleted. Linked records are retained to preserve academic history.",
         )
     db.delete(assignment)
     db.commit()
