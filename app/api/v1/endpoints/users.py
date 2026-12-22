@@ -1,8 +1,10 @@
 import csv
 import io
+import json
 import secrets
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.core.security import get_password_hash
 from app.db.session import get_db
+from app.models.auth import SecurityAuditLog
 from app.models.entities import Department, Professor, Role, Student, StudyProgram, User
 from app.schemas.users import (
     ProvisionUserRequest, ProvisionedAccountResponse, StudentImportAccount,
@@ -149,6 +152,18 @@ def update_user_status(
 
 
 
+def _audit_account_event(db: Session, request: Request, admin: User, event_type: str, details: dict) -> None:
+    db.add(SecurityAuditLog(
+        user_id=admin.id,
+        event_type=event_type,
+        success=True,
+        ip_address=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent", "")[:512] or None),
+        details_json=json.dumps(details, separators=(",", ":")),
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    ))
+
+
 def _new_temporary_password() -> str:
     # Generated once, returned only in the provisioning response, and never logged.
     return secrets.token_urlsafe(18)
@@ -157,6 +172,7 @@ def _new_temporary_password() -> str:
 @router.post("/provision", response_model=ProvisionedAccountResponse, status_code=status.HTTP_201_CREATED)
 def provision_account(
     payload: ProvisionUserRequest,
+    request: Request,
     db: Session = Depends(get_db),
     _admin: User = Depends(require_roles("Administrator")),
 ):
@@ -202,6 +218,7 @@ def provision_account(
             ))
         else:
             db.add(Professor(user_id=user.id, department_id=payload.department_id))
+        _audit_account_event(db, request, _admin, "account_provisioned", {"role": role.name, "user_id": user.id})
         db.commit()
         db.refresh(user)
     except IntegrityError:
@@ -218,6 +235,7 @@ def provision_account(
 
 @router.post("/import-students", response_model=StudentImportResponse, status_code=status.HTTP_201_CREATED)
 async def import_students(
+    request: Request,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     _admin: User = Depends(require_roles("Administrator")),
@@ -307,6 +325,7 @@ async def import_students(
                 student_number=student_number,
                 temporary_password=temporary_password,
             ))
+        _audit_account_event(db, request, _admin, "students_bulk_imported", {"count": len(created_accounts)})
         db.commit()
     except IntegrityError:
         db.rollback()
