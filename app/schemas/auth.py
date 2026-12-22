@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -35,3 +37,28 @@ class MFASetupResponse(BaseModel):
     manual_secret: str
     qr_code_data_uri: str
     message: str
+
+
+class SessionResponse(BaseModel):
+    session_id: str
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    ip_address: str | None = None
+    user_agent: str | None = None
+    is_current: bool = False
+
+
+class LogoutResponse(BaseModel):
+    message: str
+
+
+class AuditEventResponse(BaseModel):
+    id: int
+    user_id: int | None = None
+    event_type: str
+    success: bool
+    ip_address: str | None = None
+    user_agent: str | None = None
+    details_json: str | None = None
+    created_at: datetime
