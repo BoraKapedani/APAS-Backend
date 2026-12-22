@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     MFA_MAX_FAILED_CODES: int = 5
     MFA_LOCK_MINUTES: int = 10
 
+    LOGIN_RATE_LIMIT_WINDOW_MINUTES: int = 15
+    LOGIN_RATE_LIMIT_MAX_EMAIL: int = 10
+    LOGIN_RATE_LIMIT_MAX_PAIR: int = 5
+    LOGIN_RATE_LIMIT_RETENTION_HOURS: int = 24
+
     CORS_ORIGINS: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -37,7 +42,13 @@ class Settings(BaseSettings):
         return {role.strip() for role in self.MFA_REQUIRED_ROLES.split(",") if role.strip()}
 
     @model_validator(mode="after")
-    def validate_production_secrets(self):
+    def validate_security_settings(self):
+        if self.LOGIN_RATE_LIMIT_WINDOW_MINUTES < 1:
+            raise ValueError("LOGIN_RATE_LIMIT_WINDOW_MINUTES must be at least 1.")
+        if self.LOGIN_RATE_LIMIT_MAX_EMAIL < 1 or self.LOGIN_RATE_LIMIT_MAX_PAIR < 1:
+            raise ValueError("Login rate-limit thresholds must be positive.")
+        if self.LOGIN_RATE_LIMIT_RETENTION_HOURS < self.LOGIN_RATE_LIMIT_WINDOW_MINUTES / 60:
+            raise ValueError("LOGIN_RATE_LIMIT_RETENTION_HOURS must cover the rate-limit window.")
         if self.APP_ENV.strip().lower() == "production":
             if len(self.JWT_SECRET_KEY) < 32 or self.JWT_SECRET_KEY == "development-only-change-this-secret":
                 raise ValueError("JWT_SECRET_KEY must be a unique random value of at least 32 characters in production.")
