@@ -81,3 +81,13 @@ def test_login_rate_limit_thresholds(monkeypatch):
     assert not login_rate_limit_exceeded(9, 4)
     assert login_rate_limit_exceeded(10, 0)
     assert login_rate_limit_exceeded(0, 5)
+
+
+def test_security_auth_router_registers_session_and_audit_endpoints():
+    from app.api.v1.endpoints.auth import router
+
+    paths = {route.path for route in router.routes}
+    assert "/auth/logout" in paths
+    assert "/auth/sessions" in paths
+    assert "/auth/sessions/{session_id}" in paths
+    assert "/auth/audit-events" in paths
