@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError
@@ -5,30 +7,51 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, hash_token_identifier
 from app.db.session import get_db
-from app.models.auth import UserMFA
+from app.models.auth import UserMFA, UserSession
 from app.models.entities import Role, User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 
+def _now_utc_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    credentials_error = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired authentication credentials.", headers={"WWW-Authenticate": "Bearer"})
+    credentials_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid, expired or revoked authentication credentials.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
     try:
         payload = decode_access_token(token)
         subject = payload.get("sub")
-        if not subject:
+        token_id = payload.get("jti")
+        if not subject or not token_id:
             raise credentials_error
         user_id = int(subject)
     except (JWTError, ValueError, TypeError):
         raise credentials_error
+
     user = db.scalar(select(User).where(User.id == user_id))
     if user is None or not user.is_active:
         raise credentials_error
 
-    # Enforce mandatory MFA at the API boundary too. This prevents old
-    # access tokens or stale role changes from bypassing the login MFA flow.
+    session = db.scalar(
+        select(UserSession).where(
+            UserSession.user_id == user_id,
+            UserSession.token_jti_hash == hash_token_identifier(token_id),
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > _now_utc_naive(),
+        )
+    )
+    if session is None:
+        raise credentials_error
+
+    # Enforce mandatory MFA at the API boundary too. This prevents stale role
+    # changes or an un-enrolled account from bypassing the MFA login flow.
     role = db.get(Role, user.role_id)
     if role is None:
         raise credentials_error
@@ -43,6 +66,6 @@ def require_roles(*allowed_roles: str):
     def role_checker(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
         role = db.scalar(select(Role).where(Role.id == current_user.role_id))
         if role is None or role.name not in allowed_roles:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to access this resource.")
+            raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
         return current_user
     return role_checker
