@@ -56,6 +56,8 @@ class LogoutResponse(BaseModel):
 class AuditEventResponse(BaseModel):
     id: int
     user_id: int | None = None
+    user_name: str | None = None
+    user_email: str | None = None
     event_type: str
     success: bool
     ip_address: str | None = None
