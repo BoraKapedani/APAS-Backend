@@ -349,6 +349,9 @@ def update_announcement(
             status_code=403, detail="You can edit only your own announcements."
         )
 
+    if role.name == "AcademicDirector" and item.course_id is not None:
+        _ensure_course_access(db, current_user, item.course_id, role.name)
+
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(status_code=422, detail="No changes were provided.")
@@ -376,7 +379,7 @@ def update_announcement(
         if course_id is not None:
             if db.get(Course, course_id) is None:
                 raise HTTPException(status_code=404, detail="Course not found.")
-            _ensure_professor_course_access(
+            _ensure_course_access(
                 db, current_user, course_id, role.name
             )
         item.course_id = course_id
@@ -411,6 +414,9 @@ def delete_announcement(
         raise HTTPException(
             status_code=403, detail="You can delete only your own announcements."
         )
+
+    if role.name == "AcademicDirector" and item.course_id is not None:
+        _ensure_course_access(db, current_user, item.course_id, role.name)
 
     item.is_active = False
     try:
