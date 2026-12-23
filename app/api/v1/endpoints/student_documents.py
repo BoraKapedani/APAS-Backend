@@ -41,7 +41,7 @@ def list_documents(
     current_user: User = Depends(require_roles("Student", "Administrator")),
 ):
     role = db.get(Role, current_user.role_id)
-    query = select(StudentDocument).where(StudentDocument.is_active.is_(True))
+    query = select(StudentDocument).where(StudentDocument.is_active == True)  # SQL Server BIT comparison
     if role and role.name == "Student":
         student = _student_for_user(db, current_user)
         query = query.where(StudentDocument.student_id == student.id)
