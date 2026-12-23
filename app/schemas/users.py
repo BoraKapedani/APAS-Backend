@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class UserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: str = Field(min_length=5, max_length=160)
-    password: str = Field(min_length=12, max_length=72)
+    password: str | None = Field(default=None, min_length=12, max_length=72)
     role_name: str = Field(min_length=1, max_length=40)
 
     @field_validator("full_name")
@@ -105,8 +105,9 @@ class ProvisionedAccountResponse(BaseModel):
     full_name: str
     email: str
     role: str
-    temporary_password: str
-    must_change_password: bool = True
+    is_active: bool = False
+    activation_url: str | None = None
+    message: str
 
 
 class StudentImportAccount(BaseModel):
@@ -114,10 +115,19 @@ class StudentImportAccount(BaseModel):
     full_name: str
     email: str
     student_number: str
-    temporary_password: str
+    is_active: bool = False
 
 
 class StudentImportResponse(BaseModel):
     imported: int
     accounts: list[StudentImportAccount]
+    message: str
+
+
+class AccountActivationRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+    new_password: str = Field(min_length=12, max_length=72)
+
+
+class AccountActivationResponse(BaseModel):
     message: str
