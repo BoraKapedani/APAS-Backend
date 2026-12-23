@@ -143,7 +143,8 @@ def create_student_academic_year(
         raise HTTPException(status_code=409, detail="Student already has a record for this academic year.")
     if _is_academic_director(db, current_user):
         department_id = _director_department_id(db, current_user)
-        if program.department_id != department_id:
+        student_program = db.get(StudyProgram, student.program_id)
+        if student_program is None or student_program.department_id != department_id or program.department_id != department_id:
             raise HTTPException(status_code=403, detail="You can manage students only within your department.")
     record = StudentAcademicYear(
         student_id=student.id,
@@ -242,6 +243,8 @@ async def import_student_academic_history(
         department_id = _director_department_id(db, current_user)
         if any(program.department_id != department_id for program in programs.values()):
             raise HTTPException(status_code=403, detail="You can import academic history only within your department.")
+        if any(db.get(StudyProgram, student.program_id) is None or db.get(StudyProgram, student.program_id).department_id != department_id for student in students.values()):
+            raise HTTPException(status_code=403, detail="The CSV contains students outside your department.")
 
     existing = {
         (student_id, year_id)
