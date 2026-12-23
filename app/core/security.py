@@ -22,6 +22,10 @@ def hash_token_identifier(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
+def create_account_activation_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
 def create_access_token_with_jti(subject: str, role: str) -> tuple[str, str, datetime]:
     issued_at = datetime.now(timezone.utc)
     expires_at = issued_at + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -39,8 +43,6 @@ def create_access_token_with_jti(subject: str, role: str) -> tuple[str, str, dat
 
 
 def create_access_token(subject: str, role: str) -> str:
-    # Kept as a compatibility helper. New login flows should persist the JTI
-    # using create_access_token_with_jti before returning the token.
     token, _, _ = create_access_token_with_jti(subject, role)
     return token
 
