@@ -141,3 +141,23 @@ class AcademicExam(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
+
+
+class StudentAcademicYear(Base):
+    __tablename__ = "StudentAcademicYears"
+    __table_args__ = (
+        UniqueConstraint("student_id", "academic_year_id", name="UQ_StudentAcademicYears_Student_Year"),
+        CheckConstraint("study_year BETWEEN 1 AND 8", name="CK_StudentAcademicYears_StudyYear"),
+        CheckConstraint(
+            "status IN ('ACTIVE', 'REPEATING', 'INTERRUPTED', 'GRADUATED', 'WITHDRAWN')",
+            name="CK_StudentAcademicYears_Status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
+    academic_year_id: Mapped[int] = mapped_column(ForeignKey("AcademicYears.id"), nullable=False)
+    program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
+    study_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
