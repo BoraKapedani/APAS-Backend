@@ -48,6 +48,7 @@ class StudyProgram(Base):
     department_id: Mapped[int] = mapped_column(ForeignKey("Departments.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     degree_level: Mapped[str] = mapped_column(String(40), nullable=False)
+    duration_years: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Student(Base):
