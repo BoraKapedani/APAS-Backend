@@ -1,4 +1,6 @@
 import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pyotp
 import pytest
@@ -9,6 +11,21 @@ from app.core.config import settings
 from app.core.mfa import consume_recovery_code, create_recovery_codes, decrypt_totp_secret, encrypt_totp_secret, hash_challenge_id, verify_totp
 from app.core.rate_limit import login_bucket_hashes, login_rate_limit_exceeded
 from app.core.security import create_access_token_with_jti, decode_access_token, hash_token_identifier
+
+
+def test_expired_mfa_lock_is_cleared_before_setup():
+    from app.api.v1.endpoints.auth import _check_mfa_lock
+
+    record = SimpleNamespace(
+        locked_until=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1),
+        failed_attempts=5,
+    )
+    user = SimpleNamespace(id=1)
+
+    _check_mfa_lock(db=None, record=record, user=user, request=None)
+
+    assert record.locked_until is None
+    assert record.failed_attempts == 0
 
 
 def test_totp_secret_is_encrypted_and_round_trips(monkeypatch):

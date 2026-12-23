@@ -141,3 +141,43 @@ class AcademicExam(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
+
+
+class StudentAcademicYear(Base):
+    __tablename__ = "StudentAcademicYears"
+    __table_args__ = (
+        UniqueConstraint("student_id", "academic_year_id", name="UQ_StudentAcademicYears_Student_Year"),
+        CheckConstraint("study_year BETWEEN 1 AND 8", name="CK_StudentAcademicYears_StudyYear"),
+        CheckConstraint(
+            "status IN ('ACTIVE', 'REPEATING', 'INTERRUPTED', 'GRADUATED', 'WITHDRAWN')",
+            name="CK_StudentAcademicYears_Status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
+    academic_year_id: Mapped[int] = mapped_column(ForeignKey("AcademicYears.id"), nullable=False)
+    program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
+    study_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
+class StudentDocument(Base):
+    __tablename__ = "StudentDocuments"
+    __table_args__ = (
+        CheckConstraint("file_size BETWEEN 1 AND 10485760", name="CK_StudentDocuments_FileSize"),
+        CheckConstraint("is_active IN (0, 1)", name="CK_StudentDocuments_IsActive"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_filename: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    uploaded_by_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)

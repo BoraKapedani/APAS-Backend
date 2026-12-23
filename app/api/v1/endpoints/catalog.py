@@ -70,6 +70,7 @@ def list_study_programs(
             "id": program.id,
             "name": program.name,
             "degree_level": program.degree_level,
+            "duration_years": program.duration_years,
             "department_id": department.id,
             "department_name": department.name,
         }
@@ -88,4 +89,18 @@ def list_departments(
     return [
         {"id": item.id, "name": item.name, "faculty_id": item.faculty_id}
         for item in departments
+    ]
+
+
+@router.get("/academic-years")
+def list_academic_years(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("Administrator")),
+):
+    years = db.scalars(
+        select(AcademicYear).order_by(AcademicYear.label.desc())
+    ).all()
+    return [
+        {"id": year.id, "label": year.label, "is_current": year.is_current}
+        for year in years
     ]

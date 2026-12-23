@@ -66,3 +66,58 @@ class UserResponse(BaseModel):
     email: str
     role: str
     is_active: bool
+    must_change_password: bool = False
+
+
+class ProvisionUserRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=160)
+    role_name: str = Field(pattern="^(Student|Professor)$")
+    program_id: int | None = Field(default=None, gt=0)
+    student_number: str | None = Field(default=None, min_length=1, max_length=30)
+    enrollment_year: int | None = Field(default=None, ge=1900, le=2100)
+    department_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_provision_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Full name is required.")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def clean_provision_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if "@" not in value or value.startswith("@") or value.endswith("@"):
+            raise ValueError("Enter a valid email address.")
+        return value
+
+    @field_validator("student_number")
+    @classmethod
+    def clean_student_number(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
+class ProvisionedAccountResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    role: str
+    temporary_password: str
+    must_change_password: bool = True
+
+
+class StudentImportAccount(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    student_number: str
+    temporary_password: str
+
+
+class StudentImportResponse(BaseModel):
+    imported: int
+    accounts: list[StudentImportAccount]
+    message: str

@@ -19,13 +19,14 @@ from app.core.mfa import (
 from app.core.rate_limit import login_bucket_hashes, login_rate_limit_exceeded
 from app.core.security import (
     create_access_token_with_jti, create_mfa_challenge_token,
-    decode_access_token, decode_mfa_challenge_token,
+    decode_access_token, decode_mfa_challenge_token, get_password_hash,
     hash_token_identifier, verify_password,
 )
 from app.db.session import get_db
 from app.models.auth import LoginAttempt, SecurityAuditLog, UserMFA, UserSession
 from app.models.entities import Role, User
 from app.schemas.auth import (
+    ChangePasswordRequest,
     AuditEventResponse, LogoutResponse, MFAOptionalDisableRequest,
     MFAOptionalEnableRequest, MFAOptionalEnableResponse, MFAOptionalSetupRequest,
     MFASetupRequest, MFASetupResponse, MFAStatusResponse, MFAVerifyRequest,
@@ -72,7 +73,7 @@ def _audit(
 
 
 def _user_response(user: User, role: Role) -> UserResponse:
-    return UserResponse(id=user.id, full_name=user.full_name, email=user.email, role=role.name, is_active=user.is_active)
+    return UserResponse(id=user.id, full_name=user.full_name, email=user.email, role=role.name, is_active=user.is_active, must_change_password=bool(getattr(user, "must_change_password", False)))
 
 
 def _get_or_create_mfa(db: Session, user_id: int) -> UserMFA:
@@ -288,6 +289,12 @@ def setup_mfa(
     role = db.get(Role, user.role_id)
     if role is None or role.name not in settings.mfa_required_roles:
         raise HTTPException(status_code=403, detail="MFA setup is not required for this account.")
+
+    # Apply the same lockout policy to setup-secret regeneration as verification.
+    # Expired locks are cleared here; active locks cannot be bypassed by requesting
+    # another QR code or replacing the pending authenticator secret.
+    _check_mfa_lock(db, record, user, request)
+
     try:
         _fernet()
     except RuntimeError as exc:
@@ -319,7 +326,14 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
     if purpose == "mfa_setup":
         if not record.pending_secret_encrypted:
             raise HTTPException(status_code=409, detail="Start MFA setup again.")
-        secret = decrypt_totp_secret(record.pending_secret_encrypted)
+        try:
+            secret = decrypt_totp_secret(record.pending_secret_encrypted)
+        except RuntimeError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
+            ) from exc
         timecode = verify_totp(secret, payload.code)
         if timecode is None:
             _register_failed_mfa_attempt(db, record, user, request)
@@ -355,7 +369,14 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
 
     if purpose != "mfa_login" or not record.is_enabled or not record.secret_encrypted:
         raise HTTPException(status_code=409, detail="MFA is not enabled for this account.")
-    secret = decrypt_totp_secret(record.secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         result = db.execute(
@@ -496,7 +517,14 @@ def enable_optional_mfa(
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
 
-    secret = decrypt_totp_secret(record.pending_secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.pending_secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is None:
         _register_failed_mfa_attempt(db, record, current_user, request)
@@ -549,7 +577,14 @@ def disable_optional_mfa(
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
 
-    secret = decrypt_totp_secret(record.secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         if record.last_used_timecode is not None and timecode <= record.last_used_timecode:
@@ -751,3 +786,38 @@ def list_audit_events(
         )
         for event, user in rows
     ]
+
+
+
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        _audit(db, request, "password_change_failed", False, current_user.id, {"reason": "invalid_current_password"})
+        db.commit()
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if verify_password(payload.new_password, current_user.password_hash):
+        raise HTTPException(status_code=422, detail="Choose a password different from the temporary password.")
+
+    current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.must_change_password = False
+
+    token_payload = decode_access_token(token)
+    current_token_hash = hash_token_identifier(token_payload["jti"])
+    db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == current_user.id,
+            UserSession.token_jti_hash != current_token_hash,
+            UserSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now_utc_naive())
+    )
+    _audit(db, request, "password_changed", True, current_user.id, {"first_login": True})
+    db.commit()
+    return {"message": "Password changed successfully. You can now use APAS."}

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError
 from sqlalchemy import select
@@ -19,7 +19,7 @@ def _now_utc_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     credentials_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid, expired or revoked authentication credentials.",
@@ -49,6 +49,20 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     )
     if session is None:
         raise credentials_error
+
+    # Newly provisioned accounts may only inspect their identity, change their
+    # password, or log out until the temporary password has been replaced.
+    if user.must_change_password:
+        allowed_paths = {
+            f"{settings.API_V1_PREFIX}/auth/me",
+            f"{settings.API_V1_PREFIX}/auth/change-password",
+            f"{settings.API_V1_PREFIX}/auth/logout",
+        }
+        if request.url.path not in allowed_paths:
+            raise HTTPException(
+                status_code=403,
+                detail="You must change your temporary password before using APAS.",
+            )
 
     # Enforce mandatory MFA at the API boundary too. This prevents stale role
     # changes or an un-enrolled account from bypassing the MFA login flow.
