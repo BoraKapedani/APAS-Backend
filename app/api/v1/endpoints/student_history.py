@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import StudentAcademicYear
-from app.models.entities import AcademicDirector, AcademicYear, Department, Student, StudyProgram, User
+from app.models.entities import AcademicDirector, AcademicYear, Student, StudyProgram, User
 
 router = APIRouter(prefix="/students", tags=["Student Academic History"])
 
@@ -56,9 +56,9 @@ def list_academic_groups(
         query = query.where(AcademicYear.id == academic_year_id)
     if program_id is not None:
         query = query.where(StudyProgram.id == program_id)
-    if current_user_role := db.scalar(select(func.count()).select_from(AcademicDirector).where(AcademicDirector.user_id == current_user.id)):
-        department_id = _director_department_id(db, current_user)
-        query = query.where(StudyProgram.department_id == department_id)
+    director = db.scalar(select(AcademicDirector).where(AcademicDirector.user_id == current_user.id))
+    if director is not None:
+        query = query.where(StudyProgram.department_id == director.department_id)
     rows = db.execute(
         query.group_by(
             AcademicYear.id, AcademicYear.label, AcademicYear.is_current,
