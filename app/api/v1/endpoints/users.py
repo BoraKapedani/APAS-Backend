@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.core.config import settings
 from app.core.security import create_account_activation_token, get_password_hash, hash_token_identifier
+from app.services.email import send_activation_email
 from app.db.session import get_db
 from app.models.auth import AccountActivationToken, SecurityAuditLog
 from app.models.entities import Department, Professor, Role, Student, StudyProgram, User
@@ -55,10 +56,25 @@ def _activation_invite(db: Session, user: User) -> str | None:
             expires_at=now + timedelta(hours=settings.ACCOUNT_ACTIVATION_EXPIRE_HOURS),
         )
     )
-    if settings.APP_ENV.strip().lower() == "development":
-        separator = "&" if "?" in settings.ACCOUNT_ACTIVATION_FRONTEND_URL else "?"
-        return f"{settings.ACCOUNT_ACTIVATION_FRONTEND_URL}{separator}{urlencode({'token': raw_token})}"
-    return None
+    separator = "&" if "?" in settings.ACCOUNT_ACTIVATION_FRONTEND_URL else "?"
+    return f"{settings.ACCOUNT_ACTIVATION_FRONTEND_URL}{separator}{urlencode({'token': raw_token})}"
+
+
+def _public_activation_url(url: str | None) -> str | None:
+    return url if settings.APP_ENV.strip().lower() == "development" else None
+
+
+def _deliver_activation_email(user: User, activation_url: str | None) -> bool:
+    if settings.APP_ENV.strip().lower() != "production":
+        return True
+    if not activation_url:
+        return False
+    try:
+        send_activation_email(user.email, user.full_name, activation_url)
+        return True
+    except Exception:
+        # Do not log activation URLs, tokens, credentials, or provider responses.
+        return False
 
 
 def serialize_user(user: User, role: Role) -> UserResponse:
@@ -136,10 +152,11 @@ def create_user(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="A user with this email already exists.")
+    delivered = _deliver_activation_email(user, activation_url)
     return AccountCreatedResponse(
         id=user.id, full_name=user.full_name, email=user.email, role=role.name,
-        is_active=False, activation_url=activation_url,
-        message="Account created. The user must activate it before signing in.",
+        is_active=False, activation_url=_public_activation_url(activation_url),
+        message=("Account created. Activation email sent." if delivered and settings.APP_ENV.strip().lower() == "production" else "Account created. The user must activate it before signing in." if settings.APP_ENV.strip().lower() != "production" else "Account created, but the activation email could not be sent. Use Resend activation invite after checking SMTP settings."),
     )
 
 
@@ -182,6 +199,8 @@ def update_user_status(
         raise HTTPException(status_code=404, detail="User not found.")
     if user.id == admin.id and not payload.is_active:
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
+    if payload.is_active and not user.is_active:
+        raise HTTPException(status_code=409, detail="Pending accounts must be activated through their single-use activation link.")
     user.is_active = payload.is_active
     db.commit()
     db.refresh(user)
@@ -207,10 +226,11 @@ def resend_activation_invite(
     activation_url = _activation_invite(db, user)
     _audit_account_event(db, request, admin, "account_activation_invite_resent", {"user_id": user.id})
     db.commit()
+    delivered = _deliver_activation_email(user, activation_url)
     return AccountCreatedResponse(
         id=user.id, full_name=user.full_name, email=user.email, role=role.name,
-        is_active=False, activation_url=activation_url,
-        message="A new activation invite has been generated. Previous unused links are revoked.",
+        is_active=False, activation_url=_public_activation_url(activation_url),
+        message=("A new activation email was sent. Previous unused links are revoked." if delivered and settings.APP_ENV.strip().lower() == "production" else "A new activation invite has been generated. Previous unused links are revoked." if settings.APP_ENV.strip().lower() != "production" else "A new invite was generated, but email delivery failed. Check SMTP settings and resend."),
     )
 
 
@@ -257,10 +277,11 @@ def provision_account(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="The account conflicts with an existing email, student number or profile.")
+    delivered = _deliver_activation_email(user, activation_url)
     return ProvisionedAccountResponse(
         id=user.id, full_name=user.full_name, email=user.email, role=role.name,
-        is_active=False, activation_url=activation_url,
-        message="Account created and awaiting individual activation.",
+        is_active=False, activation_url=_public_activation_url(activation_url),
+        message=("Account created and activation email sent." if delivered and settings.APP_ENV.strip().lower() == "production" else "Account created and awaiting individual activation." if settings.APP_ENV.strip().lower() != "production" else "Account created, but activation email delivery failed. Check SMTP settings and resend."),
     )
 
 
@@ -323,6 +344,7 @@ async def import_students(
         raise HTTPException(status_code=400, detail="Student role is not configured.")
 
     created_accounts = []
+    pending_email_invites: list[tuple[User, str]] = []
     try:
         for full_name, email, student_number, program_id, enrollment_year in normalized:
             user = User(
@@ -334,17 +356,19 @@ async def import_students(
             db.flush()
             db.add(Student(user_id=user.id, program_id=program_id, student_number=student_number, enrollment_year=enrollment_year))
             activation_url = _activation_invite(db, user)
+            pending_email_invites.append((user, activation_url))
             created_accounts.append(StudentImportAccount(
                 id=user.id, full_name=full_name, email=email,
                 student_number=student_number, is_active=False,
-                activation_url=activation_url,
+                activation_url=_public_activation_url(activation_url),
             ))
         _audit_account_event(db, request, admin, "students_bulk_imported", {"count": len(created_accounts)})
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="The import conflicted with existing data. No students were imported.")
+    delivery_failures = sum(not _deliver_activation_email(user, url) for user, url in pending_email_invites)
     return StudentImportResponse(
         imported=len(created_accounts), accounts=created_accounts,
-        message="Student accounts were imported and are awaiting individual activation.",
+        message=(f"{len(created_accounts)} students imported; {delivery_failures} activation emails failed." if settings.APP_ENV.strip().lower() == "production" else "Student accounts were imported and are awaiting individual activation."),
     )
