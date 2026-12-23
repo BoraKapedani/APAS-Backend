@@ -36,7 +36,6 @@ class Settings(BaseSettings):
     SMTP_USERNAME: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM_EMAIL: str = ""
-    SMTP_USE_STARTTLS: bool = True
 
     CORS_ORIGINS: str = "http://localhost:5173"
 
