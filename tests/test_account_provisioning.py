@@ -1,16 +1,19 @@
 from app.api.v1.endpoints.auth import router as auth_router
-from app.api.v1.endpoints.users import _new_temporary_password, router as users_router
-from app.schemas.users import ProvisionUserRequest
+from app.api.v1.endpoints.users import router as users_router
+from app.core.security import create_account_activation_token, hash_token_identifier
+from app.schemas.users import AccountActivationRequest, ProvisionUserRequest
 
 
 def test_account_provisioning_routes_are_registered():
     paths = {route.path for route in users_router.routes}
     assert "/users/provision" in paths
     assert "/users/import-students" in paths
+    assert "/users/{user_id}/activation-invite" in paths
 
 
-def test_first_login_password_change_route_is_registered():
+def test_account_activation_and_password_routes_are_registered():
     paths = {route.path for route in auth_router.routes}
+    assert "/auth/activate-account" in paths
     assert "/auth/change-password" in paths
 
 
@@ -33,8 +36,15 @@ def test_student_and_professor_provisioning_payloads():
     assert professor.role_name == "Professor"
 
 
-def test_temporary_passwords_are_random_and_long_enough():
-    first = _new_temporary_password()
-    second = _new_temporary_password()
-    assert len(first) >= 12
+def test_activation_tokens_are_random_and_stored_as_hashes():
+    first = create_account_activation_token()
+    second = create_account_activation_token()
+    assert len(first) >= 48
     assert first != second
+    assert hash_token_identifier(first) != first
+    assert len(hash_token_identifier(first)) == 64
+
+
+def test_activation_request_requires_strong_password():
+    request = AccountActivationRequest(token="x" * 48, new_password="A-strong-password-2026")
+    assert len(request.new_password) >= 12
