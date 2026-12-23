@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import StudentDocument
-from app.models.entities import Student, User
+from app.models.entities import Role, Student, User
 
 router = APIRouter(prefix="/student-documents", tags=["Student Documents"])
 STORAGE_DIR = Path(os.getenv("APAS_DOCUMENT_STORAGE", "uploads/student_documents")).resolve()
@@ -40,7 +40,7 @@ def list_documents(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Student", "Administrator")),
 ):
-    role = db.get(__import__("app.models.entities", fromlist=["Role"]).Role, current_user.role_id)
+    role = db.get(Role, current_user.role_id)
     query = select(StudentDocument).where(StudentDocument.is_active.is_(True))
     if role and role.name == "Student":
         student = _student_for_user(db, current_user)
