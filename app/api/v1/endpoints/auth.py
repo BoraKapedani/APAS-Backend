@@ -320,7 +320,14 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
     if purpose == "mfa_setup":
         if not record.pending_secret_encrypted:
             raise HTTPException(status_code=409, detail="Start MFA setup again.")
-        secret = decrypt_totp_secret(record.pending_secret_encrypted)
+        try:
+            secret = decrypt_totp_secret(record.pending_secret_encrypted)
+        except RuntimeError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
+            ) from exc
         timecode = verify_totp(secret, payload.code)
         if timecode is None:
             _register_failed_mfa_attempt(db, record, user, request)
@@ -356,7 +363,14 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
 
     if purpose != "mfa_login" or not record.is_enabled or not record.secret_encrypted:
         raise HTTPException(status_code=409, detail="MFA is not enabled for this account.")
-    secret = decrypt_totp_secret(record.secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         result = db.execute(
@@ -497,7 +511,14 @@ def enable_optional_mfa(
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
 
-    secret = decrypt_totp_secret(record.pending_secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.pending_secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is None:
         _register_failed_mfa_attempt(db, record, current_user, request)
@@ -550,7 +571,14 @@ def disable_optional_mfa(
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
 
-    secret = decrypt_totp_secret(record.secret_encrypted)
+    try:
+        secret = decrypt_totp_secret(record.secret_encrypted)
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
+        ) from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         if record.last_used_timecode is not None and timecode <= record.last_used_timecode:
