@@ -1,5 +1,7 @@
+import csv
+import io
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -165,3 +167,117 @@ def create_student_academic_year(
         "study_year": record.study_year,
         "status": record.status,
     }
+
+
+@router.post("/academic-history/import")
+async def import_student_academic_history(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Administrator", "AcademicDirector")),
+):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=415, detail="Upload a CSV UTF-8 file.")
+    content = await file.read(2 * 1024 * 1024 + 1)
+    if len(content) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file must not exceed 2 MB.")
+    try:
+        reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
+        if reader.fieldnames:
+            reader.fieldnames = [name.strip() if name else name for name in reader.fieldnames]
+        required = {"student_number", "academic_year", "program_id", "study_year", "status"}
+        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+            raise ValueError("CSV headers must be: student_number,academic_year,program_id,study_year,status.")
+        rows = list(reader)
+    except (UnicodeDecodeError, csv.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc) or "Invalid CSV file.")
+    if not rows:
+        raise HTTPException(status_code=422, detail="The CSV file contains no records.")
+    if len(rows) > 5000:
+        raise HTTPException(status_code=413, detail="A maximum of 5000 academic history rows can be imported per file.")
+
+    normalized = []
+    seen_pairs = set()
+    for line_number, row in enumerate(rows, start=2):
+        try:
+            student_number = (row.get("student_number") or "").strip()
+            year_label = (row.get("academic_year") or "").strip()
+            program_id = int(row.get("program_id") or "")
+            study_year = int(row.get("study_year") or "")
+            record_status = (row.get("status") or "ACTIVE").strip().upper()
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail=f"Invalid numeric value on CSV line {line_number}.")
+        if not student_number or not year_label or not 1 <= study_year <= 8:
+            raise HTTPException(status_code=422, detail=f"Missing or invalid data on CSV line {line_number}.")
+        if record_status not in VALID_STATUSES:
+            raise HTTPException(status_code=422, detail=f"Invalid status on CSV line {line_number}.")
+        pair = (student_number, year_label)
+        if pair in seen_pairs:
+            raise HTTPException(status_code=409, detail=f"Duplicate student and academic year on CSV line {line_number}.")
+        seen_pairs.add(pair)
+        normalized.append((student_number, year_label, program_id, study_year, record_status))
+
+    student_numbers = {row[0] for row in normalized}
+    year_labels = {row[1] for row in normalized}
+    program_ids = {row[2] for row in normalized}
+    students = {
+        item.student_number: item
+        for item in db.scalars(select(Student).where(Student.student_number.in_(student_numbers))).all()
+    }
+    years = {
+        item.label: item
+        for item in db.scalars(select(AcademicYear).where(AcademicYear.label.in_(year_labels))).all()
+    }
+    programs = {
+        item.id: item
+        for item in db.scalars(select(StudyProgram).where(StudyProgram.id.in_(program_ids))).all()
+    }
+    if set(students) != student_numbers:
+        raise HTTPException(status_code=404, detail="One or more student numbers do not exist.")
+    if set(years) != year_labels:
+        raise HTTPException(status_code=404, detail="One or more academic years do not exist. Run migration 009 first.")
+    if set(programs) != program_ids:
+        raise HTTPException(status_code=404, detail="One or more study program IDs do not exist.")
+
+    if _is_academic_director(db, current_user):
+        department_id = _director_department_id(db, current_user)
+        if any(program.department_id != department_id for program in programs.values()):
+            raise HTTPException(status_code=403, detail="You can import academic history only within your department.")
+
+    existing = {
+        (student_id, year_id)
+        for student_id, year_id in db.execute(
+            select(StudentAcademicYear.student_id, StudentAcademicYear.academic_year_id)
+            .where(StudentAcademicYear.student_id.in_([s.id for s in students.values()]))
+        ).all()
+    }
+    records = []
+    for student_number, year_label, program_id, study_year, record_status in normalized:
+        student = students[student_number]
+        year = years[year_label]
+        program = programs[program_id]
+        if program.duration_years is not None and study_year > program.duration_years:
+            raise HTTPException(status_code=422, detail=f"Study year exceeds program duration for student {student_number}.")
+        try:
+            start_year = int(year.label[:4])
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"Invalid academic year label: {year.label}.")
+        if start_year < student.enrollment_year:
+            raise HTTPException(status_code=422, detail=f"Academic year precedes enrollment for student {student_number}.")
+        key = (student.id, year.id)
+        if key in existing:
+            raise HTTPException(status_code=409, detail=f"Student {student_number} already has a record for {year_label}.")
+        existing.add(key)
+        records.append(StudentAcademicYear(
+            student_id=student.id,
+            academic_year_id=year.id,
+            program_id=program.id,
+            study_year=study_year,
+            status=record_status,
+        ))
+    try:
+        db.add_all(records)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The import conflicted with existing academic history. No rows were imported.")
+    return {"imported": len(records), "message": "Student academic history imported successfully."}
