@@ -289,6 +289,12 @@ def setup_mfa(
     role = db.get(Role, user.role_id)
     if role is None or role.name not in settings.mfa_required_roles:
         raise HTTPException(status_code=403, detail="MFA setup is not required for this account.")
+
+    # Apply the same lockout policy to setup-secret regeneration as verification.
+    # Expired locks are cleared here; active locks cannot be bypassed by requesting
+    # another QR code or replacing the pending authenticator secret.
+    _check_mfa_lock(db, record, user, request)
+
     try:
         _fernet()
     except RuntimeError as exc:
