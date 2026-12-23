@@ -36,6 +36,36 @@ def _is_academic_director(db: Session, user: User) -> bool:
     return role is not None and role.name == "AcademicDirector"
 
 
+@router.get("/me/academic-history")
+def get_my_academic_history(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Student")),
+):
+    """Return only the authenticated student's own academic-year records."""
+    student = db.scalar(select(Student).where(Student.user_id == current_user.id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+    query = (
+        select(
+            StudentAcademicYear.id,
+            AcademicYear.id.label("academic_year_id"),
+            AcademicYear.label.label("academic_year"),
+            AcademicYear.is_current,
+            StudyProgram.id.label("program_id"),
+            StudyProgram.name.label("program_name"),
+            StudyProgram.degree_level,
+            StudyProgram.duration_years,
+            StudentAcademicYear.study_year,
+            StudentAcademicYear.status,
+        )
+        .join(AcademicYear, AcademicYear.id == StudentAcademicYear.academic_year_id)
+        .join(StudyProgram, StudyProgram.id == StudentAcademicYear.program_id)
+        .where(StudentAcademicYear.student_id == student.id)
+        .order_by(AcademicYear.label)
+    )
+    return [dict(row) for row in db.execute(query).mappings().all()]
+
+
 @router.get("/academic-groups")
 def list_academic_groups(
     academic_year_id: int | None = Query(default=None, gt=0),
