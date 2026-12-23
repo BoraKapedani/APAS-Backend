@@ -69,6 +69,16 @@ class UserResponse(BaseModel):
     must_change_password: bool = False
 
 
+class AccountCreatedResponse(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    role: str
+    is_active: bool = False
+    activation_url: str | None = None
+    message: str
+
+
 class ProvisionUserRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: str = Field(min_length=5, max_length=160)
@@ -116,6 +126,7 @@ class StudentImportAccount(BaseModel):
     email: str
     student_number: str
     is_active: bool = False
+    activation_url: str | None = None
 
 
 class StudentImportResponse(BaseModel):
