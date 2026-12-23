@@ -11,6 +11,8 @@ BEGIN TRANSACTION;
 IF COL_LENGTH(N'dbo.StudyPrograms', N'duration_years') IS NULL
     ALTER TABLE dbo.StudyPrograms ADD duration_years INT NULL;
 
+GO
+
 IF NOT EXISTS (
     SELECT 1 FROM sys.check_constraints
     WHERE name = N'CK_StudyPrograms_DurationYears'
