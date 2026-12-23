@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import StudentAcademicYear
-from app.models.entities import AcademicDirector, AcademicYear, Student, StudyProgram, User
+from app.models.entities import AcademicDirector, AcademicYear, Role, Student, StudyProgram, User
 
 router = APIRouter(prefix="/students", tags=["Student Academic History"])
 
@@ -27,6 +27,11 @@ def _director_department_id(db: Session, user: User) -> int:
     if director is None:
         raise HTTPException(status_code=404, detail="Academic director profile not found.")
     return director.department_id
+
+
+def _is_academic_director(db: Session, user: User) -> bool:
+    role = db.get(Role, user.role_id)
+    return role is not None and role.name == "AcademicDirector"
 
 
 @router.get("/academic-groups")
@@ -56,9 +61,9 @@ def list_academic_groups(
         query = query.where(AcademicYear.id == academic_year_id)
     if program_id is not None:
         query = query.where(StudyProgram.id == program_id)
-    director = db.scalar(select(AcademicDirector).where(AcademicDirector.user_id == current_user.id))
-    if director is not None:
-        query = query.where(StudyProgram.department_id == director.department_id)
+    if _is_academic_director(db, current_user):
+        department_id = _director_department_id(db, current_user)
+        query = query.where(StudyProgram.department_id == department_id)
     rows = db.execute(
         query.group_by(
             AcademicYear.id, AcademicYear.label, AcademicYear.is_current,
@@ -95,7 +100,7 @@ def get_student_academic_history(
         .where(StudentAcademicYear.student_id == student_id)
         .order_by(AcademicYear.label)
     ).mappings().all()
-    if db.scalar(select(AcademicDirector.id).where(AcademicDirector.user_id == current_user.id)) is not None:
+    if _is_academic_director(db, current_user):
         department_id = _director_department_id(db, current_user)
         if db.scalar(select(StudyProgram.id).where(StudyProgram.id == student.program_id, StudyProgram.department_id == department_id)) is None:
             raise HTTPException(status_code=403, detail="You can view students only within your department.")
