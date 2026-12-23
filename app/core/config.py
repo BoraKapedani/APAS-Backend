@@ -31,6 +31,12 @@ class Settings(BaseSettings):
 
     ACCOUNT_ACTIVATION_EXPIRE_HOURS: int = 24
     ACCOUNT_ACTIVATION_FRONTEND_URL: str = "http://localhost:5173/activate-account"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_USE_STARTTLS: bool = True
 
     CORS_ORIGINS: str = "http://localhost:5173"
 
@@ -59,6 +65,10 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET_KEY must be a unique random value of at least 32 characters in production.")
             if not self.MFA_ENCRYPTION_KEY:
                 raise ValueError("MFA_ENCRYPTION_KEY is required when APP_ENV=production.")
+            if not all([self.SMTP_HOST, self.SMTP_USERNAME, self.SMTP_PASSWORD, self.SMTP_FROM_EMAIL]):
+                raise ValueError("SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM_EMAIL are required when APP_ENV=production.")
+            if not 1 <= self.SMTP_PORT <= 65535:
+                raise ValueError("SMTP_PORT must be between 1 and 65535.")
         return self
 
 
