@@ -65,9 +65,9 @@ SELECT y.label, CASE WHEN y.label = N'2026-2027' THEN 1 ELSE 0 END
 FROM @Years AS y
 WHERE NOT EXISTS (SELECT 1 FROM dbo.AcademicYears AS ay WHERE ay.label = y.label);
 
-UPDATE dbo.AcademicYears
-SET is_current = CASE WHEN label = N'2026-2027' THEN 1 ELSE 0 END
-WHERE label IN (N'2024-2025', N'2025-2026', N'2026-2027');
+-- This release targets 2026-2027 as the current academic year.
+UPDATE dbo.AcademicYears SET is_current = 0 WHERE is_current = 1;
+UPDATE dbo.AcademicYears SET is_current = 1 WHERE label = N'2026-2027';
 
 INSERT INTO dbo.Semesters(academic_year_id, number)
 SELECT ay.id, s.number
