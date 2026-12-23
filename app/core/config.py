@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT_MAX_PAIR: int = 5
     LOGIN_RATE_LIMIT_RETENTION_HOURS: int = 24
 
+    ACCOUNT_ACTIVATION_EXPIRE_HOURS: int = 24
+    ACCOUNT_ACTIVATION_FRONTEND_URL: str = "http://localhost:5173/activate-account"
+
     CORS_ORIGINS: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -49,6 +52,8 @@ class Settings(BaseSettings):
             raise ValueError("Login rate-limit thresholds must be positive.")
         if self.LOGIN_RATE_LIMIT_RETENTION_HOURS < self.LOGIN_RATE_LIMIT_WINDOW_MINUTES / 60:
             raise ValueError("LOGIN_RATE_LIMIT_RETENTION_HOURS must cover the rate-limit window.")
+        if self.ACCOUNT_ACTIVATION_EXPIRE_HOURS < 1:
+            raise ValueError("ACCOUNT_ACTIVATION_EXPIRE_HOURS must be at least 1.")
         if self.APP_ENV.strip().lower() == "production":
             if len(self.JWT_SECRET_KEY) < 32 or self.JWT_SECRET_KEY == "development-only-change-this-secret":
                 raise ValueError("JWT_SECRET_KEY must be a unique random value of at least 32 characters in production.")
