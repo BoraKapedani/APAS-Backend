@@ -110,16 +110,6 @@ class ProvisionUserRequest(BaseModel):
         return value.strip() if value is not None else None
 
 
-class AccountCreatedResponse(BaseModel):
-    id: int
-    full_name: str
-    email: str
-    role: str
-    is_active: bool = False
-    activation_url: str | None = None
-    message: str
-
-
 class ProvisionedAccountResponse(BaseModel):
     id: int
     full_name: str
