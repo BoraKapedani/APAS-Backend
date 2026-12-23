@@ -1,5 +1,6 @@
 from app.api.v1.endpoints.auth import router as auth_router
-from app.api.v1.endpoints.users import router as users_router
+from app.api.v1.endpoints.users import router as users_router, update_user_status
+from app.core.config import Settings
 from app.core.security import create_account_activation_token, hash_token_identifier
 from app.schemas.users import AccountActivationRequest, ProvisionUserRequest
 
@@ -48,3 +49,40 @@ def test_activation_tokens_are_random_and_stored_as_hashes():
 def test_activation_request_requires_strong_password():
     request = AccountActivationRequest(token="x" * 48, new_password="A-strong-password-2026")
     assert len(request.new_password) >= 12
+
+
+
+def test_pending_accounts_cannot_be_activated_by_status_toggle():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.schemas.users import UserStatusUpdate
+
+    pending_user = SimpleNamespace(id=10, is_active=False)
+    admin = SimpleNamespace(id=1)
+    class FakeDB:
+        def get(self, model, user_id):
+            return pending_user
+    try:
+        update_user_status(10, UserStatusUpdate(is_active=True), db=FakeDB(), admin=admin)
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert "activation link" in exc.detail
+    else:
+        raise AssertionError("Pending account was activated outside the token flow")
+
+
+def test_production_requires_smtp_configuration():
+    try:
+        Settings(
+            APP_ENV="production",
+            JWT_SECRET_KEY="x" * 48,
+            MFA_ENCRYPTION_KEY="test-key",
+            SMTP_HOST="",
+            SMTP_USERNAME="",
+            SMTP_PASSWORD="",
+            SMTP_FROM_EMAIL="",
+        )
+    except ValueError as exc:
+        assert "SMTP_HOST" in str(exc)
+    else:
+        raise AssertionError("Production settings accepted missing SMTP configuration")
