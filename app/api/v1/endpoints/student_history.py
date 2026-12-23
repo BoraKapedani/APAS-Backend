@@ -84,7 +84,7 @@ def get_student_academic_history(
     student = db.get(Student, student_id)
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found.")
-    rows = db.execute(
+    history_query = (
         select(
             StudentAcademicYear.id,
             AcademicYear.id.label("academic_year_id"),
@@ -98,12 +98,13 @@ def get_student_academic_history(
         .join(AcademicYear, AcademicYear.id == StudentAcademicYear.academic_year_id)
         .join(StudyProgram, StudyProgram.id == StudentAcademicYear.program_id)
         .where(StudentAcademicYear.student_id == student_id)
-        .order_by(AcademicYear.label)
-    ).mappings().all()
+    )
     if _is_academic_director(db, current_user):
         department_id = _director_department_id(db, current_user)
-        if db.scalar(select(StudyProgram.id).where(StudyProgram.id == student.program_id, StudyProgram.department_id == department_id)) is None:
+        history_query = history_query.where(StudyProgram.department_id == department_id)
+        if db.scalar(history_query.with_only_columns(StudyProgram.id).limit(1)) is None:
             raise HTTPException(status_code=403, detail="You can view students only within your department.")
+    rows = db.execute(history_query.order_by(AcademicYear.label)).mappings().all()
     return [dict(row) for row in rows]
 
 
@@ -138,7 +139,7 @@ def create_student_academic_year(
         StudentAcademicYear.academic_year_id == academic_year.id,
     )):
         raise HTTPException(status_code=409, detail="Student already has a record for this academic year.")
-    if db.scalar(select(AcademicDirector.id).where(AcademicDirector.user_id == current_user.id)) is not None:
+    if _is_academic_director(db, current_user):
         department_id = _director_department_id(db, current_user)
         if program.department_id != department_id:
             raise HTTPException(status_code=403, detail="You can manage students only within your department.")
