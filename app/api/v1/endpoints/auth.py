@@ -18,12 +18,12 @@ from app.core.mfa import (
 )
 from app.core.rate_limit import login_bucket_hashes, login_rate_limit_exceeded
 from app.core.security import (
-    create_access_token_with_jti, create_mfa_challenge_token,
-    decode_access_token, decode_mfa_challenge_token, get_password_hash,
-    hash_token_identifier, verify_password,
+    create_access_token_with_jti, create_account_activation_token,
+    create_mfa_challenge_token, decode_access_token, decode_mfa_challenge_token,
+    get_password_hash, hash_token_identifier, verify_password,
 )
 from app.db.session import get_db
-from app.models.auth import LoginAttempt, SecurityAuditLog, UserMFA, UserSession
+from app.models.auth import AccountActivationToken, LoginAttempt, SecurityAuditLog, UserMFA, UserSession
 from app.models.entities import Role, User
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -32,6 +32,7 @@ from app.schemas.auth import (
     MFASetupRequest, MFASetupResponse, MFAStatusResponse, MFAVerifyRequest,
     SessionResponse, TokenResponse, UserResponse,
 )
+from app.schemas.users import AccountActivationRequest
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -43,8 +44,6 @@ def _now_utc_naive() -> datetime:
 
 
 def _request_context(request: Request) -> tuple[str | None, str | None]:
-    # Do not trust arbitrary X-Forwarded-For headers. Configure trusted proxies
-    # at the deployment boundary before using proxy-provided client addresses.
     ip_address = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent", "")[:512] or None
     return ip_address, user_agent
@@ -223,6 +222,54 @@ def _clear_login_attempts(db: Session, email_hash: str, pair_hash: str) -> None:
     db.execute(delete(LoginAttempt).where(LoginAttempt.bucket_hash.in_([email_hash, pair_hash])))
 
 
+@router.post("/activate-account")
+def activate_account(payload: AccountActivationRequest, request: Request, db: Session = Depends(get_db)):
+    now = _now_utc_naive()
+    token_hash = hash_token_identifier(payload.token)
+    # Conditional UPDATE is the single-use gate: only one concurrent request can
+    # claim an unused, unrevoked, unexpired activation token.
+    token_row = db.scalar(
+        select(AccountActivationToken)
+        .where(
+            AccountActivationToken.token_hash == token_hash,
+            AccountActivationToken.used_at.is_(None),
+            AccountActivationToken.revoked_at.is_(None),
+            AccountActivationToken.expires_at > now,
+        )
+        .with_for_update()
+    )
+    if token_row is None:
+        _audit(db, request, "account_activation_failed", False, details={"reason": "invalid_or_expired_token"})
+        db.commit()
+        raise HTTPException(status_code=400, detail="This activation link is invalid, expired or already used.")
+
+    claimed = db.execute(
+        update(AccountActivationToken)
+        .where(
+            AccountActivationToken.id == token_row.id,
+            AccountActivationToken.used_at.is_(None),
+            AccountActivationToken.revoked_at.is_(None),
+            AccountActivationToken.expires_at > now,
+        )
+        .values(used_at=now)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="This activation link is invalid, expired or already used.")
+
+    user = db.get(User, token_row.user_id)
+    if user is None or user.is_active:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="This account cannot be activated.")
+    user.password_hash = get_password_hash(payload.new_password)
+    user.is_active = True
+    if hasattr(user, "must_change_password"):
+        user.must_change_password = False
+    _audit(db, request, "account_activated", True, user.id)
+    db.commit()
+    return {"message": "Account activated successfully. You can now sign in."}
+
+
 @router.post("/login", response_model=TokenResponse)
 def login(
     request: Request,
@@ -289,12 +336,7 @@ def setup_mfa(
     role = db.get(Role, user.role_id)
     if role is None or role.name not in settings.mfa_required_roles:
         raise HTTPException(status_code=403, detail="MFA setup is not required for this account.")
-
-    # Apply the same lockout policy to setup-secret regeneration as verification.
-    # Expired locks are cleared here; active locks cannot be bypassed by requesting
-    # another QR code or replacing the pending authenticator secret.
     _check_mfa_lock(db, record, user, request)
-
     try:
         _fernet()
     except RuntimeError as exc:
@@ -330,10 +372,7 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
             secret = decrypt_totp_secret(record.pending_secret_encrypted)
         except RuntimeError as exc:
             db.rollback()
-            raise HTTPException(
-                status_code=503,
-                detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
-            ) from exc
+            raise HTTPException(status_code=503, detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.") from exc
         timecode = verify_totp(secret, payload.code)
         if timecode is None:
             _register_failed_mfa_attempt(db, record, user, request)
@@ -373,10 +412,7 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
         secret = decrypt_totp_secret(record.secret_encrypted)
     except RuntimeError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
-        ) from exc
+        raise HTTPException(status_code=503, detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.") from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         result = db.execute(
@@ -387,12 +423,7 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
                 UserMFA.challenge_jti_hash == hash_challenge_id(ticket_data["jti"]),
                 or_(UserMFA.last_used_timecode.is_(None), UserMFA.last_used_timecode < timecode),
             )
-            .values(
-                last_used_timecode=timecode,
-                failed_attempts=0,
-                locked_until=None,
-                challenge_jti_hash=None,
-            )
+            .values(last_used_timecode=timecode, failed_attempts=0, locked_until=None, challenge_jti_hash=None)
         )
     else:
         updated_hashes = consume_recovery_code(payload.code, record.recovery_code_hashes)
@@ -406,16 +437,8 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
                 UserMFA.challenge_jti_hash == hash_challenge_id(ticket_data["jti"]),
                 UserMFA.recovery_code_hashes == record.recovery_code_hashes,
             )
-            .values(
-                recovery_code_hashes=updated_hashes,
-                failed_attempts=0,
-                locked_until=None,
-                challenge_jti_hash=None,
-            )
+            .values(recovery_code_hashes=updated_hashes, failed_attempts=0, locked_until=None, challenge_jti_hash=None)
         )
-
-    # The conditional UPDATE makes both the one-time challenge and its
-    # TOTP timecode/recovery code single-use, including across API workers.
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=401, detail="This verification code or MFA session was already used.")
@@ -429,10 +452,7 @@ def verify_mfa(payload: MFAVerifyRequest, request: Request, db: Session = Depend
 def _require_optional_mfa_role(db: Session, user: User) -> Role:
     role = db.get(Role, user.role_id)
     if role is None or role.name not in OPTIONAL_MFA_ROLES:
-        raise HTTPException(
-            status_code=403,
-            detail="Optional MFA settings are available only to students and professors.",
-        )
+        raise HTTPException(status_code=403, detail="Optional MFA settings are available only to students and professors.")
     return role
 
 
@@ -447,42 +467,26 @@ def _recovery_codes_remaining(record: UserMFA | None) -> int:
 
 
 @router.get("/mfa/status", response_model=MFAStatusResponse)
-def get_optional_mfa_status(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> MFAStatusResponse:
+def get_optional_mfa_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MFAStatusResponse:
     role = _require_optional_mfa_role(db, current_user)
     record = db.get(UserMFA, current_user.id)
-    return MFAStatusResponse(
-        enabled=bool(record and record.is_enabled),
-        role=role.name,
-        required=False,
-        recovery_codes_remaining=_recovery_codes_remaining(record),
-    )
+    return MFAStatusResponse(enabled=bool(record and record.is_enabled), role=role.name, required=False, recovery_codes_remaining=_recovery_codes_remaining(record))
 
 
 @router.post("/mfa/optional/setup", response_model=MFASetupResponse)
-def setup_optional_mfa(
-    payload: MFAOptionalSetupRequest,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> MFASetupResponse:
+def setup_optional_mfa(payload: MFAOptionalSetupRequest, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MFASetupResponse:
     _require_optional_mfa_role(db, current_user)
     record = _get_or_create_mfa(db, current_user.id)
     _check_mfa_lock(db, record, current_user, request)
-
     if record.is_enabled:
         raise HTTPException(status_code=409, detail="MFA is already enabled for this account.")
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
-
     try:
         _fernet()
     except RuntimeError as exc:
         db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-
     secret = new_totp_secret()
     record.pending_secret_encrypted = encrypt_totp_secret(secret)
     record.challenge_jti_hash = None
@@ -490,123 +494,63 @@ def setup_optional_mfa(
     record.locked_until = None
     _audit(db, request, "mfa_optional_setup_started", True, current_user.id)
     db.commit()
-
     uri = provisioning_uri(secret, current_user.email)
-    return MFASetupResponse(
-        issuer=settings.MFA_ISSUER,
-        account=current_user.email,
-        manual_secret=secret,
-        qr_code_data_uri=provisioning_qr_data_uri(uri),
-        message="Scan the QR code with an authenticator app, then enter its current six-digit code to enable MFA.",
-    )
+    return MFASetupResponse(issuer=settings.MFA_ISSUER, account=current_user.email, manual_secret=secret, qr_code_data_uri=provisioning_qr_data_uri(uri), message="Scan the QR code with an authenticator app, then enter its current six-digit code to enable MFA.")
 
 
 @router.post("/mfa/optional/enable", response_model=MFAOptionalEnableResponse)
-def enable_optional_mfa(
-    payload: MFAOptionalEnableRequest,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> MFAOptionalEnableResponse:
+def enable_optional_mfa(payload: MFAOptionalEnableRequest, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> MFAOptionalEnableResponse:
     _require_optional_mfa_role(db, current_user)
     record = db.get(UserMFA, current_user.id)
     if record is None or record.is_enabled or not record.pending_secret_encrypted:
         raise HTTPException(status_code=409, detail="Start MFA setup before enabling it.")
-
     _check_mfa_lock(db, record, current_user, request)
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
-
     try:
         secret = decrypt_totp_secret(record.pending_secret_encrypted)
     except RuntimeError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.",
-        ) from exc
+        raise HTTPException(status_code=503, detail="Pending MFA setup data cannot be decrypted with the configured server key. Restart MFA setup after an authorized recovery.") from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is None:
         _register_failed_mfa_attempt(db, record, current_user, request)
-
     recovery_codes, recovery_hashes = create_recovery_codes()
     result = db.execute(
         update(UserMFA)
-        .where(
-            UserMFA.user_id == current_user.id,
-            UserMFA.is_enabled == False,
-            UserMFA.pending_secret_encrypted == record.pending_secret_encrypted,
-        )
-        .values(
-            secret_encrypted=record.pending_secret_encrypted,
-            pending_secret_encrypted=None,
-            is_enabled=True,
-            last_used_timecode=timecode,
-            recovery_code_hashes=json.dumps(recovery_hashes, separators=(",", ":")),
-            failed_attempts=0,
-            locked_until=None,
-            challenge_jti_hash=None,
-        )
+        .where(UserMFA.user_id == current_user.id, UserMFA.is_enabled == False, UserMFA.pending_secret_encrypted == record.pending_secret_encrypted)
+        .values(secret_encrypted=record.pending_secret_encrypted, pending_secret_encrypted=None, is_enabled=True, last_used_timecode=timecode, recovery_code_hashes=json.dumps(recovery_hashes, separators=(",", ":")), failed_attempts=0, locked_until=None, challenge_jti_hash=None)
     )
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="MFA setup changed or was already completed. Start setup again.")
-
     _audit(db, request, "mfa_enabled", True, current_user.id, {"method": "self_service"})
     db.commit()
-    return MFAOptionalEnableResponse(
-        enabled=True,
-        recovery_codes=recovery_codes,
-        message="MFA is enabled. Save these recovery codes somewhere safe; each code can be used only once.",
-    )
+    return MFAOptionalEnableResponse(enabled=True, recovery_codes=recovery_codes, message="MFA is enabled. Save these recovery codes somewhere safe; each code can be used only once.")
 
 
 @router.post("/mfa/optional/disable", response_model=LogoutResponse)
-def disable_optional_mfa(
-    payload: MFAOptionalDisableRequest,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> LogoutResponse:
+def disable_optional_mfa(payload: MFAOptionalDisableRequest, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> LogoutResponse:
     _require_optional_mfa_role(db, current_user)
     record = db.get(UserMFA, current_user.id)
     if record is None or not record.is_enabled or not record.secret_encrypted:
         raise HTTPException(status_code=409, detail="MFA is not enabled for this account.")
-
     _check_mfa_lock(db, record, current_user, request)
     if not verify_password(payload.password, current_user.password_hash):
         _register_failed_mfa_attempt(db, record, current_user, request)
-
     try:
         secret = decrypt_totp_secret(record.secret_encrypted)
     except RuntimeError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.",
-        ) from exc
+        raise HTTPException(status_code=503, detail="MFA data cannot be decrypted with the configured server key. Restore the original MFA_ENCRYPTION_KEY or perform an authorized MFA recovery.") from exc
     timecode = verify_totp(secret, payload.code)
     if timecode is not None:
         if record.last_used_timecode is not None and timecode <= record.last_used_timecode:
             _register_failed_mfa_attempt(db, record, current_user, request)
         result = db.execute(
             update(UserMFA)
-            .where(
-                UserMFA.user_id == current_user.id,
-                UserMFA.is_enabled == True,
-                UserMFA.secret_encrypted == record.secret_encrypted,
-                or_(UserMFA.last_used_timecode.is_(None), UserMFA.last_used_timecode < timecode),
-            )
-            .values(
-                secret_encrypted=None,
-                pending_secret_encrypted=None,
-                is_enabled=False,
-                last_used_timecode=None,
-                recovery_code_hashes="[]",
-                failed_attempts=0,
-                locked_until=None,
-                challenge_jti_hash=None,
-            )
+            .where(UserMFA.user_id == current_user.id, UserMFA.is_enabled == True, UserMFA.secret_encrypted == record.secret_encrypted, or_(UserMFA.last_used_timecode.is_(None), UserMFA.last_used_timecode < timecode))
+            .values(secret_encrypted=None, pending_secret_encrypted=None, is_enabled=False, last_used_timecode=None, recovery_code_hashes="[]", failed_attempts=0, locked_until=None, challenge_jti_hash=None)
         )
     else:
         updated_hashes = consume_recovery_code(payload.code, record.recovery_code_hashes)
@@ -614,28 +558,12 @@ def disable_optional_mfa(
             _register_failed_mfa_attempt(db, record, current_user, request)
         result = db.execute(
             update(UserMFA)
-            .where(
-                UserMFA.user_id == current_user.id,
-                UserMFA.is_enabled == True,
-                UserMFA.secret_encrypted == record.secret_encrypted,
-                UserMFA.recovery_code_hashes == record.recovery_code_hashes,
-            )
-            .values(
-                secret_encrypted=None,
-                pending_secret_encrypted=None,
-                is_enabled=False,
-                last_used_timecode=None,
-                recovery_code_hashes="[]",
-                failed_attempts=0,
-                locked_until=None,
-                challenge_jti_hash=None,
-            )
+            .where(UserMFA.user_id == current_user.id, UserMFA.is_enabled == True, UserMFA.secret_encrypted == record.secret_encrypted, UserMFA.recovery_code_hashes == record.recovery_code_hashes)
+            .values(secret_encrypted=None, pending_secret_encrypted=None, is_enabled=False, last_used_timecode=None, recovery_code_hashes="[]", failed_attempts=0, locked_until=None, challenge_jti_hash=None)
         )
-
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="MFA settings changed. Refresh the page and try again.")
-
     _audit(db, request, "mfa_disabled", True, current_user.id, {"method": "self_service"})
     db.commit()
     return LogoutResponse(message="MFA has been disabled for this account.")
@@ -644,180 +572,68 @@ def disable_optional_mfa(
 @router.get("/me", response_model=UserResponse)
 def read_current_user(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> UserResponse:
     role = db.get(Role, current_user.role_id)
-    return _user_response(current_user, role) if role else UserResponse(
-        id=current_user.id, full_name=current_user.full_name, email=current_user.email,
-        role="Unknown", is_active=current_user.is_active,
-    )
+    return _user_response(current_user, role) if role else UserResponse(id=current_user.id, full_name=current_user.full_name, email=current_user.email, role="Unknown", is_active=current_user.is_active)
 
 
 @router.get("/sessions", response_model=list[SessionResponse])
-def list_sessions(
-    token: str = Depends(oauth2_scheme),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
+def list_sessions(token: str = Depends(oauth2_scheme), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     payload = decode_access_token(token)
     current_jti_hash = hash_token_identifier(payload["jti"])
-    sessions = db.scalars(
-        select(UserSession)
-        .where(
-            UserSession.user_id == current_user.id,
-            UserSession.revoked_at.is_(None),
-            UserSession.expires_at > _now_utc_naive(),
-        )
-        .order_by(UserSession.created_at.desc())
-        .limit(50)
-    ).all()
-    return [
-        SessionResponse(
-            session_id=item.session_id,
-            created_at=item.created_at,
-            expires_at=item.expires_at,
-            revoked_at=item.revoked_at,
-            ip_address=item.ip_address,
-            user_agent=item.user_agent,
-            is_current=hmac.compare_digest(item.token_jti_hash, current_jti_hash),
-        )
-        for item in sessions
-    ]
+    sessions = db.scalars(select(UserSession).where(UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None), UserSession.expires_at > _now_utc_naive()).order_by(UserSession.created_at.desc()).limit(50)).all()
+    return [SessionResponse(session_id=item.session_id, created_at=item.created_at, expires_at=item.expires_at, revoked_at=item.revoked_at, ip_address=item.ip_address, user_agent=item.user_agent, is_current=hmac.compare_digest(item.token_jti_hash, current_jti_hash)) for item in sessions]
 
 
 @router.delete("/sessions/{session_id}", response_model=LogoutResponse)
-def revoke_session(
-    session_id: str,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
+def revoke_session(session_id: str, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     now = _now_utc_naive()
-    target_session = db.scalar(
-        select(UserSession).where(
-            UserSession.session_id == session_id,
-            UserSession.user_id == current_user.id,
-            UserSession.revoked_at.is_(None),
-        )
-    )
-    result = db.execute(
-        update(UserSession)
-        .where(
-            UserSession.session_id == session_id,
-            UserSession.user_id == current_user.id,
-            UserSession.revoked_at.is_(None),
-        )
-        .values(revoked_at=now)
-    )
+    target_session = db.scalar(select(UserSession).where(UserSession.session_id == session_id, UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None)))
+    result = db.execute(update(UserSession).where(UserSession.session_id == session_id, UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=404, detail="Active session not found.")
-    _audit(
-        db, request, "session_revoked", True, current_user.id,
-        {"revoked_session_id": session_id, "target_ip": target_session.ip_address if target_session else None},
-    )
+    _audit(db, request, "session_revoked", True, current_user.id, {"revoked_session_id": session_id, "target_ip": target_session.ip_address if target_session else None})
     db.commit()
     return LogoutResponse(message="Session revoked successfully.")
 
 
 @router.post("/logout", response_model=LogoutResponse)
-def logout(
-    request: Request,
-    token: str = Depends(oauth2_scheme),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
+def logout(request: Request, token: str = Depends(oauth2_scheme), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     payload = decode_access_token(token)
     current_hash = hash_token_identifier(payload["jti"])
-    current_session = db.scalar(
-        select(UserSession).where(
-            UserSession.user_id == current_user.id,
-            UserSession.token_jti_hash == current_hash,
-            UserSession.revoked_at.is_(None),
-        )
-    )
-    result = db.execute(
-        update(UserSession)
-        .where(
-            UserSession.user_id == current_user.id,
-            UserSession.token_jti_hash == current_hash,
-            UserSession.revoked_at.is_(None),
-        )
-        .values(revoked_at=_now_utc_naive())
-    )
+    current_session = db.scalar(select(UserSession).where(UserSession.user_id == current_user.id, UserSession.token_jti_hash == current_hash, UserSession.revoked_at.is_(None)))
+    result = db.execute(update(UserSession).where(UserSession.user_id == current_user.id, UserSession.token_jti_hash == current_hash, UserSession.revoked_at.is_(None)).values(revoked_at=_now_utc_naive()))
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=401, detail="Session is already revoked or expired.")
-    _audit(
-        db, request, "logout", True, current_user.id,
-        {"session_id": current_session.session_id if current_session else None},
-    )
+    _audit(db, request, "logout", True, current_user.id, {"session_id": current_session.session_id if current_session else None})
     db.commit()
     return LogoutResponse(message="Logged out successfully.")
 
 
 @router.get("/audit-events", response_model=list[AuditEventResponse])
-def list_audit_events(
-    limit: int = Query(default=50, ge=1, le=100),
-    event_type: str | None = Query(default=None, min_length=1, max_length=80),
-    success: bool | None = Query(default=None),
-    current_user: User = Depends(require_roles("Administrator")),
-    db: Session = Depends(get_db),
-):
-    statement = select(SecurityAuditLog, User).outerjoin(
-        User, User.id == SecurityAuditLog.user_id
-    )
+def list_audit_events(limit: int = Query(default=50, ge=1, le=100), event_type: str | None = Query(default=None, min_length=1, max_length=80), success: bool | None = Query(default=None), current_user: User = Depends(require_roles("Administrator")), db: Session = Depends(get_db)):
+    statement = select(SecurityAuditLog, User).outerjoin(User, User.id == SecurityAuditLog.user_id)
     if event_type:
         statement = statement.where(SecurityAuditLog.event_type == event_type)
     if success is not None:
         statement = statement.where(SecurityAuditLog.success == success)
-    rows = db.execute(
-        statement.order_by(SecurityAuditLog.created_at.desc()).limit(limit)
-    ).all()
-    return [
-        AuditEventResponse(
-            id=event.id,
-            user_id=event.user_id,
-            user_name=user.full_name if user else None,
-            user_email=user.email if user else None,
-            event_type=event.event_type,
-            success=event.success,
-            ip_address=event.ip_address,
-            user_agent=event.user_agent,
-            details_json=event.details_json,
-            created_at=event.created_at,
-        )
-        for event, user in rows
-    ]
-
+    rows = db.execute(statement.order_by(SecurityAuditLog.created_at.desc()).limit(limit)).all()
+    return [AuditEventResponse(id=event.id, user_id=event.user_id, user_name=user.full_name if user else None, user_email=user.email if user else None, event_type=event.event_type, success=event.success, ip_address=event.ip_address, user_agent=event.user_agent, details_json=event.details_json, created_at=event.created_at) for event, user in rows]
 
 
 @router.post("/change-password")
-def change_password(
-    payload: ChangePasswordRequest,
-    request: Request,
-    token: str = Depends(oauth2_scheme),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
+def change_password(payload: ChangePasswordRequest, request: Request, token: str = Depends(oauth2_scheme), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if not verify_password(payload.current_password, current_user.password_hash):
         _audit(db, request, "password_change_failed", False, current_user.id, {"reason": "invalid_current_password"})
         db.commit()
         raise HTTPException(status_code=401, detail="Current password is incorrect.")
     if verify_password(payload.new_password, current_user.password_hash):
-        raise HTTPException(status_code=422, detail="Choose a password different from the temporary password.")
-
+        raise HTTPException(status_code=422, detail="Choose a password different from the current password.")
     current_user.password_hash = get_password_hash(payload.new_password)
     current_user.must_change_password = False
-
     token_payload = decode_access_token(token)
     current_token_hash = hash_token_identifier(token_payload["jti"])
-    db.execute(
-        update(UserSession)
-        .where(
-            UserSession.user_id == current_user.id,
-            UserSession.token_jti_hash != current_token_hash,
-            UserSession.revoked_at.is_(None),
-        )
-        .values(revoked_at=_now_utc_naive())
-    )
+    db.execute(update(UserSession).where(UserSession.user_id == current_user.id, UserSession.token_jti_hash != current_token_hash, UserSession.revoked_at.is_(None)).values(revoked_at=_now_utc_naive()))
     _audit(db, request, "password_changed", True, current_user.id, {"first_login": True})
     db.commit()
     return {"message": "Password changed successfully. You can now use APAS."}
