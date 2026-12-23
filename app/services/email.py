@@ -20,8 +20,7 @@ def send_activation_email(recipient: str, full_name: str, activation_url: str) -
     )
     with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as smtp:
         smtp.ehlo()
-        if settings.SMTP_USE_STARTTLS:
-            smtp.starttls()
-            smtp.ehlo()
+        smtp.starttls()
+        smtp.ehlo()
         smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
         smtp.send_message(message)
