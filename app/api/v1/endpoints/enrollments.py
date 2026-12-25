@@ -11,8 +11,7 @@ from app.core.academic import academic_term_number
 from app.db.session import get_db
 from app.models.academic import CourseAssignment, Enrollment, Grade, StudentAcademicYear
 from app.models.entities import (
-    AcademicDirector, AcademicYear, Course, Department, Professor, Role, Semester,
-    Student, StudyProgram, User,
+    AcademicYear, Course, Professor, Role, Semester, Student, StudyProgram, User,
 )
 from app.schemas.enrollments import EnrollmentCreate, EnrollmentResponse, EnrollmentUpdate
 
@@ -36,8 +35,8 @@ def parse_historical_enrollment_csv(content: bytes) -> list[tuple[str, str, str,
 
     if not rows:
         raise ValueError("The CSV file contains no records.")
-    if len(rows) > 5000:
-        raise ValueError("A maximum of 5000 historical enrollments can be imported per file.")
+    if len(rows) > 500:
+        raise ValueError("A maximum of 500 historical enrollments can be imported per file.")
 
     normalized: list[tuple[str, str, str, int]] = []
     seen: set[tuple[str, str, str, int]] = set()
