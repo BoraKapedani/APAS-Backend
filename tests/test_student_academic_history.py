@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.api.v1.endpoints.student_history import (
     StudentAcademicYearCreate,
+    parse_academic_year_label,
     router as student_history_router,
 )
 from app.models.academic import StudentAcademicYear
@@ -45,3 +46,14 @@ def test_student_academic_year_model_preserves_one_record_per_year():
         if constraint.__class__.__name__ == "UniqueConstraint"
     }
     assert ("student_id", "academic_year_id") in unique_columns
+
+
+
+def test_academic_year_label_accepts_consecutive_calendar_years():
+    assert parse_academic_year_label("2020-2021") == 2020
+
+
+@pytest.mark.parametrize("label", ["2020", "2020/2021", "2020-2022", "abc-2021", "  "])
+def test_academic_year_label_rejects_invalid_ranges(label):
+    with pytest.raises(ValueError):
+        parse_academic_year_label(label)
