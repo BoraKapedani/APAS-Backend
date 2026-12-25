@@ -19,7 +19,7 @@ VALID_STATUSES = {"ACTIVE", "REPEATING", "INTERRUPTED", "GRADUATED", "WITHDRAWN"
 
 def parse_academic_year_label(label: str) -> int:
     """Return the starting calendar year for a YYYY-YYYY+1 label."""
-    match = re.fullmatch(r"(\\d{4})-(\\d{4})", label.strip())
+    match = re.fullmatch(r"(\d{4})-(\d{4})", label.strip())
     if not match:
         raise ValueError("Academic year must use the YYYY-YYYY format.")
     start_year, end_year = (int(value) for value in match.groups())
