@@ -276,8 +276,6 @@ async def import_student_academic_history(
     }
     if set(students) != student_numbers:
         raise HTTPException(status_code=404, detail="One or more student numbers do not exist.")
-    if set(years) != year_labels:
-        raise HTTPException(status_code=404, detail="One or more academic years do not exist. Run migration 009 first.")
     if set(programs) != program_ids:
         raise HTTPException(status_code=404, detail="One or more study program IDs do not exist.")
 
