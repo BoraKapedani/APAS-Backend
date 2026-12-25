@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
@@ -9,11 +10,22 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import StudentAcademicYear
-from app.models.entities import AcademicDirector, AcademicYear, Role, Student, StudyProgram, User
+from app.models.entities import AcademicDirector, AcademicYear, Role, Semester, Student, StudyProgram, User
 
 router = APIRouter(prefix="/students", tags=["Student Academic History"])
 
 VALID_STATUSES = {"ACTIVE", "REPEATING", "INTERRUPTED", "GRADUATED", "WITHDRAWN"}
+
+
+def parse_academic_year_label(label: str) -> int:
+    """Return the starting calendar year for a YYYY-YYYY+1 label."""
+    match = re.fullmatch(r"(\\d{4})-(\\d{4})", label.strip())
+    if not match:
+        raise ValueError("Academic year must use the YYYY-YYYY format.")
+    start_year, end_year = (int(value) for value in match.groups())
+    if end_year != start_year + 1:
+        raise ValueError("Academic year must cover two consecutive calendar years.")
+    return start_year
 
 
 class StudentAcademicYearCreate(BaseModel):
@@ -276,41 +288,71 @@ async def import_student_academic_history(
         if any(db.get(StudyProgram, student.program_id) is None or db.get(StudyProgram, student.program_id).department_id != department_id for student in students.values()):
             raise HTTPException(status_code=403, detail="The CSV contains students outside your department.")
 
+    # Existing academic calendar entries are reused. Missing historical years
+    # are created as non-current years, together with their two semesters.
     existing = {
-        (student_id, year_id)
-        for student_id, year_id in db.execute(
-            select(StudentAcademicYear.student_id, StudentAcademicYear.academic_year_id)
+        (student_id, year_label)
+        for student_id, year_label in db.execute(
+            select(StudentAcademicYear.student_id, AcademicYear.label)
+            .join(AcademicYear, AcademicYear.id == StudentAcademicYear.academic_year_id)
             .where(StudentAcademicYear.student_id.in_([s.id for s in students.values()]))
         ).all()
     }
-    records = []
+
+    validated_rows = []
     for student_number, year_label, program_id, study_year, record_status in normalized:
         student = students[student_number]
-        year = years[year_label]
         program = programs[program_id]
+        try:
+            start_year = parse_academic_year_label(year_label)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid academic year '{year_label}': {exc}") from exc
         if program.duration_years is not None and study_year > program.duration_years:
             raise HTTPException(status_code=422, detail=f"Study year exceeds program duration for student {student_number}.")
-        try:
-            start_year = int(year.label[:4])
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid academic year label: {year.label}.")
         if start_year < student.enrollment_year:
             raise HTTPException(status_code=422, detail=f"Academic year precedes enrollment for student {student_number}.")
-        key = (student.id, year.id)
+        key = (student.id, year_label)
         if key in existing:
             raise HTTPException(status_code=409, detail=f"Student {student_number} already has a record for {year_label}.")
         existing.add(key)
-        records.append(StudentAcademicYear(
-            student_id=student.id,
-            academic_year_id=year.id,
-            program_id=program.id,
-            study_year=study_year,
-            status=record_status,
-        ))
+        validated_rows.append((student, year_label, program, study_year, record_status))
+
+    created_years = []
+    for year_label in sorted(year_labels - set(years)):
+        academic_year = AcademicYear(label=year_label, is_current=False)
+        db.add(academic_year)
+        created_years.append(academic_year)
+
     try:
+        if created_years:
+            db.flush()
+            for academic_year in created_years:
+                db.add_all([
+                    Semester(academic_year_id=academic_year.id, number=1),
+                    Semester(academic_year_id=academic_year.id, number=2),
+                ])
+            db.flush()
+
+        for academic_year in created_years:
+            years[academic_year.label] = academic_year
+
+        records = [
+            StudentAcademicYear(
+                student_id=student.id,
+                academic_year_id=years[year_label].id,
+                program_id=program.id,
+                study_year=study_year,
+                status=record_status,
+            )
+            for student, year_label, program, study_year, record_status in validated_rows
+        ]
         db.add_all(records)
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="The import conflicted with existing academic history. No rows were imported.")
-    return {"imported": len(records), "message": "Student academic history imported successfully."}
+        raise HTTPException(status_code=409, detail="The import conflicted with existing academic history or academic calendar. No rows were imported.")
+    return {
+        "imported": len(records),
+        "academic_years_created": len(created_years),
+        "message": "Student academic history imported successfully.",
+    }
