@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -391,8 +391,10 @@ def get_group_assignment_history(
         .join(User, User.id == Student.user_id)
         .where(
             StudentAcademicYear.academic_year_id == group.academic_year_id,
-            StudentGroupHistory.previous_group_id == group.id
-            | (StudentGroupHistory.new_group_id == group.id),
+            or_(
+                StudentGroupHistory.previous_group_id == group.id,
+                StudentGroupHistory.new_group_id == group.id,
+            ),
         )
         .order_by(StudentGroupHistory.changed_at.desc())
     ).mappings().all()
