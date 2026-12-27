@@ -13,6 +13,7 @@ class AssignmentCreate(BaseModel):
     professor_id: int = Field(gt=0)
     course_id: int = Field(gt=0)
     semester_id: int = Field(gt=0)
+    group_id: int | None = Field(default=None, gt=0)
 
 
 class AssignmentResponse(BaseModel):
@@ -25,6 +26,8 @@ class AssignmentResponse(BaseModel):
     semester_id: int
     semester_number: int
     academic_year: str
+    group_id: int | None = None
+    group_name: str | None = None
     has_linked_records: bool = False
 
 
@@ -55,6 +58,8 @@ class ScheduleResponse(BaseModel):
     semester_id: int
     semester_number: int
     academic_year: str
+    group_id: int | None = None
+    group_name: str | None = None
     day_of_week: int
     start_time: time
     end_time: time
@@ -95,6 +100,8 @@ class ExamResponse(BaseModel):
     semester_id: int
     semester_number: int
     academic_year: str
+    group_id: int | None = None
+    group_name: str | None = None
     exam_type: ExamType
     exam_date: date
     start_time: time
