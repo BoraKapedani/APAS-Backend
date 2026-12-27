@@ -2,9 +2,9 @@ name: Backend security checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/account-activation]
   pull_request:
-    branches: [main, feature/optional-mfa-student-professor]
+    branches: [main, feature/account-activation, feature/optional-mfa-student-professor]
 
 jobs:
   test:
@@ -23,4 +23,4 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q app tests
       - name: Run unit tests
-        run: pytest -q tests/test_academic_semester_mapping.py tests/test_mfa_security.py tests/test_account_provisioning.py
+        run: pytest -q tests/test_academic_semester_mapping.py tests/test_mfa_security.py tests/test_account_provisioning.py tests/test_student_groups.py
