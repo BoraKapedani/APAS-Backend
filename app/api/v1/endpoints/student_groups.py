@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
@@ -383,13 +383,17 @@ def get_group_assignment_history(
     current_user: User = Depends(require_roles("Administrator", "AcademicDirector")),
 ):
     group = _get_group(db, group_id, current_user)
+    previous_group = aliased(StudentGroup)
+    next_group = aliased(StudentGroup)
     rows = db.execute(
         select(
             StudentGroupHistory.id,
             Student.student_number,
             User.full_name,
             StudentGroupHistory.previous_group_id,
+            previous_group.name.label("previous_group_name"),
             StudentGroupHistory.new_group_id,
+            next_group.name.label("new_group_name"),
             StudentGroupHistory.reason,
             StudentGroupHistory.changed_at,
             StudentGroupHistory.changed_by_user_id,
@@ -397,6 +401,8 @@ def get_group_assignment_history(
         .join(StudentAcademicYear, StudentAcademicYear.id == StudentGroupHistory.student_academic_year_id)
         .join(Student, Student.id == StudentAcademicYear.student_id)
         .join(User, User.id == Student.user_id)
+        .outerjoin(previous_group, previous_group.id == StudentGroupHistory.previous_group_id)
+        .outerjoin(next_group, next_group.id == StudentGroupHistory.new_group_id)
         .where(
             StudentAcademicYear.academic_year_id == group.academic_year_id,
             or_(
