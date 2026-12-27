@@ -143,6 +143,28 @@ class AcademicExam(Base):
     )
 
 
+class StudentGroup(Base):
+    __tablename__ = "StudentGroups"
+    __table_args__ = (
+        UniqueConstraint(
+            "academic_year_id", "program_id", "study_year", "name",
+            name="UQ_StudentGroups_Academic_Program_Year_Name",
+        ),
+        CheckConstraint("study_year BETWEEN 1 AND 8", name="CK_StudentGroups_StudyYear"),
+        CheckConstraint("capacity IS NULL OR capacity > 0", name="CK_StudentGroups_Capacity"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    academic_year_id: Mapped[int] = mapped_column(ForeignKey("AcademicYears.id"), nullable=False)
+    program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
+    study_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(40), nullable=False)
+    capacity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
 class StudentAcademicYear(Base):
     __tablename__ = "StudentAcademicYears"
     __table_args__ = (
@@ -160,7 +182,20 @@ class StudentAcademicYear(Base):
     program_id: Mapped[int] = mapped_column(ForeignKey("StudyPrograms.id"), nullable=False)
     study_year: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("StudentGroups.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
+class StudentGroupHistory(Base):
+    __tablename__ = "StudentGroupHistory"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_academic_year_id: Mapped[int] = mapped_column(ForeignKey("StudentAcademicYears.id"), nullable=False)
+    previous_group_id: Mapped[int | None] = mapped_column(ForeignKey("StudentGroups.id"), nullable=True)
+    new_group_id: Mapped[int | None] = mapped_column(ForeignKey("StudentGroups.id"), nullable=True)
+    changed_by_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
 
 class StudentDocument(Base):
