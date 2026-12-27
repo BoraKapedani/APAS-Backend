@@ -18,12 +18,18 @@ class Enrollment(Base):
 
 class CourseAssignment(Base):
     __tablename__ = "CourseAssignments"
-    __table_args__ = (UniqueConstraint("professor_id", "course_id", "semester_id", name="UQ_CourseAssignments_Professor_Course_Semester"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "professor_id", "course_id", "semester_id", "group_id",
+            name="UQ_CourseAssignments_Professor_Course_Semester_Group",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     professor_id: Mapped[int] = mapped_column(ForeignKey("Professors.id"), nullable=False)
     course_id: Mapped[int] = mapped_column(ForeignKey("Courses.id"), nullable=False)
     semester_id: Mapped[int] = mapped_column(ForeignKey("Semesters.id"), nullable=False)
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("StudentGroups.id"), nullable=True)
 
 
 class Grade(Base):
@@ -80,6 +86,7 @@ class AcademicAnnouncement(Base):
     body: Mapped[str] = mapped_column(String(4000), nullable=False)
     author_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
     course_id: Mapped[int | None] = mapped_column(ForeignKey("Courses.id"), nullable=True)
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("StudentGroups.id"), nullable=True)
     priority: Mapped[str] = mapped_column(String(20), default="NORMAL", nullable=False)
     published_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
