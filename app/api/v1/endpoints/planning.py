@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, case, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.api.v1.deps import get_current_user, require_roles
 from app.core.academic import academic_term_number
@@ -14,6 +14,8 @@ from app.models.academic import (
     AcademicSchedule,
     CourseAssignment,
     Enrollment,
+    StudentAcademicYear,
+    StudentGroup,
 )
 from app.models.entities import (
     AcademicDirector,
@@ -98,6 +100,7 @@ def _assignment_query():
             Course,
             Semester,
             AcademicYear,
+            StudentGroup,
             case((has_schedule, 1), else_=0).label("has_schedule_records"),
             case((has_exam, 1), else_=0).label("has_exam_records"),
         )
@@ -106,12 +109,13 @@ def _assignment_query():
         .join(Course, Course.id == CourseAssignment.course_id)
         .join(Semester, Semester.id == CourseAssignment.semester_id)
         .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .outerjoin(StudentGroup, StudentGroup.id == CourseAssignment.group_id)
     )
 
 
 def _assignment_response(row) -> AssignmentResponse:
     (
-        assignment, professor, user, course, semester, year,
+        assignment, professor, user, course, semester, year, group,
         has_schedule_records, has_exam_records,
     ) = row
     return AssignmentResponse(
@@ -124,6 +128,8 @@ def _assignment_response(row) -> AssignmentResponse:
         semester_id=semester.id,
         semester_number=semester.number,
         academic_year=year.label,
+        group_id=group.id if group else None,
+        group_name=group.name if group else None,
         has_linked_records=bool(has_schedule_records or has_exam_records),
     )
 
@@ -177,6 +183,7 @@ def _schedule_query():
             User,
             Semester,
             AcademicYear,
+            StudentGroup,
         )
         .join(
             CourseAssignment,
@@ -187,11 +194,12 @@ def _schedule_query():
         .join(User, User.id == Professor.user_id)
         .join(Semester, Semester.id == CourseAssignment.semester_id)
         .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .outerjoin(StudentGroup, StudentGroup.id == CourseAssignment.group_id)
     )
 
 
 def _schedule_response(row) -> ScheduleResponse:
-    schedule, assignment, course, professor, user, semester, year = row
+    schedule, assignment, course, professor, user, semester, year, group = row
     return ScheduleResponse(
         id=schedule.id,
         assignment_id=assignment.id,
@@ -202,6 +210,8 @@ def _schedule_response(row) -> ScheduleResponse:
         semester_id=semester.id,
         semester_number=semester.number,
         academic_year=year.label,
+        group_id=group.id if group else None,
+        group_name=group.name if group else None,
         day_of_week=schedule.day_of_week,
         start_time=schedule.start_time,
         end_time=schedule.end_time,
@@ -220,6 +230,7 @@ def _exam_query():
             User,
             Semester,
             AcademicYear,
+            StudentGroup,
         )
         .join(
             CourseAssignment,
@@ -230,11 +241,12 @@ def _exam_query():
         .join(User, User.id == Professor.user_id)
         .join(Semester, Semester.id == CourseAssignment.semester_id)
         .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
+        .outerjoin(StudentGroup, StudentGroup.id == CourseAssignment.group_id)
     )
 
 
 def _exam_response(row) -> ExamResponse:
-    exam, assignment, course, professor, user, semester, year = row
+    exam, assignment, course, professor, user, semester, year, group = row
     return ExamResponse(
         id=exam.id,
         assignment_id=assignment.id,
@@ -245,6 +257,8 @@ def _exam_response(row) -> ExamResponse:
         semester_id=semester.id,
         semester_number=semester.number,
         academic_year=year.label,
+        group_id=group.id if group else None,
+        group_name=group.name if group else None,
         exam_type=exam.exam_type,
         exam_date=exam.exam_date,
         start_time=exam.start_time,
@@ -291,39 +305,61 @@ def _has_time_overlap(
     if exclude_id is not None:
         query = query.where(model.id != exclude_id)
 
-    # Prevent room and professor double-booking.
+    # A room and a professor cannot be double-booked, regardless of group.
     if db.scalar(query.where(model.room == room).limit(1)) is not None:
         return True
     if db.scalar(
-        query.where(
-            CourseAssignment.professor_id == assignment.professor_id
-        ).limit(1)
+        query.where(CourseAssignment.professor_id == assignment.professor_id).limit(1)
     ) is not None:
         return True
 
-    # Prevent the same student from having overlapping classes or exams.
-    enrolled_student_ids = select(Enrollment.student_id).where(
-        Enrollment.course_id == assignment.course_id,
-        Enrollment.semester_id == assignment.semester_id,
+    # Resolve the target class membership from its group when available.
+    academic_year_id = db.scalar(
+        select(Semester.academic_year_id).where(Semester.id == assignment.semester_id)
     )
+    target_student_ids = (
+        select(StudentAcademicYear.student_id).where(
+            StudentAcademicYear.group_id == assignment.group_id,
+            StudentAcademicYear.academic_year_id == academic_year_id,
+        )
+        if assignment.group_id is not None
+        else select(Enrollment.student_id).where(
+            Enrollment.course_id == assignment.course_id,
+            Enrollment.semester_id == assignment.semester_id,
+        )
+    )
+
+    other_assignment = aliased(CourseAssignment)
+    other_group_member = (
+        select(StudentAcademicYear.id)
+        .where(
+            StudentAcademicYear.student_id.in_(target_student_ids),
+            StudentAcademicYear.group_id == other_assignment.group_id,
+            StudentAcademicYear.academic_year_id == academic_year_id,
+        )
+        .exists()
+    )
+    other_course_enrollment = (
+        select(Enrollment.id)
+        .where(
+            Enrollment.student_id.in_(target_student_ids),
+            Enrollment.course_id == other_assignment.course_id,
+            Enrollment.semester_id == other_assignment.semester_id,
+        )
+        .exists()
+    )
+
     student_conflicts = (
         select(model.id)
-        .join(
-            CourseAssignment,
-            CourseAssignment.id == model.course_assignment_id,
-        )
-        .join(
-            Enrollment,
-            and_(
-                Enrollment.course_id == CourseAssignment.course_id,
-                Enrollment.semester_id == CourseAssignment.semester_id,
-            ),
-        )
+        .join(other_assignment, other_assignment.id == model.course_assignment_id)
         .where(
-            Enrollment.student_id.in_(enrolled_student_ids),
-            CourseAssignment.semester_id == assignment.semester_id,
+            other_assignment.semester_id == assignment.semester_id,
             model.start_time < end_time,
             model.end_time > start_time,
+            or_(
+                and_(other_assignment.group_id.is_(None), other_course_enrollment),
+                and_(other_assignment.group_id.is_not(None), other_group_member),
+            ),
         )
     )
     if model is AcademicSchedule:
@@ -339,7 +375,6 @@ def _has_time_overlap(
     if exclude_id is not None:
         student_conflicts = student_conflicts.where(model.id != exclude_id)
     return db.scalar(student_conflicts.limit(1)) is not None
-
 
 def _validate_assignment_payload(
     db: Session, professor_id: int, course_id: int, semester_id: int
@@ -415,12 +450,30 @@ def get_planning_options(
         .join(AcademicYear, AcademicYear.id == Semester.academic_year_id)
     )
 
+    groups_query = (
+        select(
+            StudentGroup.id,
+            StudentGroup.academic_year_id,
+            AcademicYear.label,
+            StudentGroup.program_id,
+            StudyProgram.name,
+            StudentGroup.study_year,
+            StudentGroup.name,
+        )
+        .join(AcademicYear, AcademicYear.id == StudentGroup.academic_year_id)
+        .join(StudyProgram, StudyProgram.id == StudentGroup.program_id)
+        .where(StudentGroup.is_active == True)
+    )
+
     if role == "AcademicDirector":
         director = _director(db, current_user)
         professors_query = professors_query.where(
             Professor.department_id == director.department_id
         )
         courses_query = courses_query.where(
+            StudyProgram.department_id == director.department_id
+        )
+        groups_query = groups_query.where(
             StudyProgram.department_id == director.department_id
         )
 
@@ -436,6 +489,10 @@ def get_planning_options(
     semesters = load_rows(
         "semesters",
         semesters_query.order_by(AcademicYear.label.desc(), Semester.number),
+    )
+    groups = load_rows(
+        "student groups",
+        groups_query.order_by(AcademicYear.label.desc(), StudyProgram.name, StudentGroup.study_year, StudentGroup.name),
     )
 
     return {
@@ -484,6 +541,26 @@ def get_planning_options(
                 semester_number,
                 is_current,
             ) in semesters
+        ],
+        "groups": [
+            {
+                "id": group_id,
+                "academic_year_id": academic_year_id,
+                "academic_year": academic_year,
+                "program_id": program_id,
+                "program_name": program_name,
+                "study_year": study_year,
+                "name": group_name,
+            }
+            for (
+                group_id,
+                academic_year_id,
+                academic_year,
+                program_id,
+                program_name,
+                study_year,
+                group_name,
+            ) in groups
         ],
     }
 
@@ -542,11 +619,24 @@ def create_assignment(
                 detail="You can assign only professors from your department.",
             )
 
+    group = None
+    if payload.group_id is not None:
+        group = db.get(StudentGroup, payload.group_id)
+        if group is None:
+            raise HTTPException(status_code=404, detail="Student group not found.")
+        if not group.is_active:
+            raise HTTPException(status_code=409, detail="Cannot assign a course to an archived group.")
+        if group.program_id != course.program_id:
+            raise HTTPException(status_code=422, detail="The selected group belongs to a different study programme.")
+        if group.academic_year_id != semester.academic_year_id:
+            raise HTTPException(status_code=422, detail="The selected group belongs to a different academic year.")
+
     existing = db.scalar(
         select(CourseAssignment).where(
             CourseAssignment.professor_id == professor.id,
             CourseAssignment.course_id == course.id,
             CourseAssignment.semester_id == semester.id,
+            CourseAssignment.group_id == payload.group_id,
         )
     )
     if existing is not None:
@@ -556,6 +646,7 @@ def create_assignment(
         professor_id=professor.id,
         course_id=course.id,
         semester_id=semester.id,
+        group_id=payload.group_id,
     )
     db.add(assignment)
     try:
@@ -620,7 +711,17 @@ def list_schedule(
             Enrollment.course_id == CourseAssignment.course_id,
             Enrollment.semester_id == CourseAssignment.semester_id,
         )
-        query = query.where(enrollment_filter.exists())
+        group_membership = select(StudentAcademicYear.id).where(
+            StudentAcademicYear.student_id == student.id,
+            StudentAcademicYear.group_id == CourseAssignment.group_id,
+            StudentAcademicYear.academic_year_id == Semester.academic_year_id,
+        )
+        query = query.where(
+            or_(
+                and_(CourseAssignment.group_id.is_not(None), group_membership.exists()),
+                and_(CourseAssignment.group_id.is_(None), enrollment_filter.exists()),
+            )
+        )
     elif role == "Professor":
         professor = _professor(db, current_user)
         query = query.where(CourseAssignment.professor_id == professor.id)
@@ -763,8 +864,16 @@ def list_exams(
             Enrollment.course_id == CourseAssignment.course_id,
             Enrollment.semester_id == CourseAssignment.semester_id,
         )
+        group_membership = select(StudentAcademicYear.id).where(
+            StudentAcademicYear.student_id == student.id,
+            StudentAcademicYear.group_id == CourseAssignment.group_id,
+            StudentAcademicYear.academic_year_id == Semester.academic_year_id,
+        )
         query = query.where(
-            enrollment_filter.exists(),
+            or_(
+                and_(CourseAssignment.group_id.is_not(None), group_membership.exists()),
+                and_(CourseAssignment.group_id.is_(None), enrollment_filter.exists()),
+            ),
             AcademicExam.status == "PUBLISHED",
         )
     elif role == "Professor":
