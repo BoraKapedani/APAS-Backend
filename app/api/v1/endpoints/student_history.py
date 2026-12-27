@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
-from app.models.academic import StudentAcademicYear
+from app.models.academic import StudentAcademicYear, StudentGroup
 from app.models.entities import AcademicDirector, AcademicYear, Role, Semester, Student, StudyProgram, User
 
 router = APIRouter(prefix="/students", tags=["Student Academic History"])
@@ -69,9 +69,11 @@ def get_my_academic_history(
             StudyProgram.duration_years,
             StudentAcademicYear.study_year,
             StudentAcademicYear.status,
+            StudentGroup.name.label("group_name"),
         )
         .join(AcademicYear, AcademicYear.id == StudentAcademicYear.academic_year_id)
         .join(StudyProgram, StudyProgram.id == StudentAcademicYear.program_id)
+        .outerjoin(StudentGroup, StudentGroup.id == StudentAcademicYear.group_id)
         .where(StudentAcademicYear.student_id == student.id)
         .order_by(AcademicYear.label)
     )
@@ -138,9 +140,11 @@ def get_student_academic_history(
             StudyProgram.degree_level,
             StudentAcademicYear.study_year,
             StudentAcademicYear.status,
+            StudentGroup.name.label("group_name"),
         )
         .join(AcademicYear, AcademicYear.id == StudentAcademicYear.academic_year_id)
         .join(StudyProgram, StudyProgram.id == StudentAcademicYear.program_id)
+        .outerjoin(StudentGroup, StudentGroup.id == StudentAcademicYear.group_id)
         .where(StudentAcademicYear.student_id == student_id)
     )
     if _is_academic_director(db, current_user):
