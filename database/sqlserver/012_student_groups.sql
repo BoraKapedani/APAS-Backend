@@ -42,10 +42,10 @@ IF NOT EXISTS (
 
 IF NOT EXISTS (
     SELECT 1 FROM sys.indexes
-    WHERE name = N'IX_StudentAcademicYears_Group'
+    WHERE name = N'IX_StudentAcademicYears_GroupId'
       AND object_id = OBJECT_ID(N'dbo.StudentAcademicYears')
 )
-    CREATE INDEX IX_StudentAcademicYears_Group
+    CREATE INDEX IX_StudentAcademicYears_GroupId
     ON dbo.StudentAcademicYears(group_id, academic_year_id, program_id, study_year)
     INCLUDE (student_id, status);
 
@@ -65,9 +65,15 @@ BEGIN
         CONSTRAINT FK_StudentGroupHistory_ChangedBy FOREIGN KEY (changed_by_user_id) REFERENCES dbo.Users(id)
     );
 
+END;
+
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE name = N'IX_StudentGroupHistory_StudentYear'
+      AND object_id = OBJECT_ID(N'dbo.StudentGroupHistory')
+)
     CREATE INDEX IX_StudentGroupHistory_StudentYear
         ON dbo.StudentGroupHistory(student_academic_year_id, changed_at DESC);
-END;
 
 SELECT
     (SELECT COUNT(*) FROM dbo.StudentGroups) AS groups_created,
