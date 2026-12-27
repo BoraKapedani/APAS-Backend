@@ -4,6 +4,10 @@
  StudentAcademicYears keeps the current group; StudentGroupHistory preserves every transfer.
  Run after 009_student_academic_history.sql.
 */
+
+USE APAS;
+GO
+
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
