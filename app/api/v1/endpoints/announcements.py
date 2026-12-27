@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import get_current_user, require_roles
 from app.db.session import get_db
 from app.models.academic import AcademicAnnouncement, CourseAssignment, Enrollment, StudentAcademicYear, StudentGroup
-from app.models.entities import AcademicDirector, Course, Professor, Role, StudyProgram, Student, User
+from app.models.entities import AcademicDirector, AcademicYear, Course, Professor, Role, StudyProgram, Student, User
 from app.schemas.announcements import (
     AnnouncementCreate,
     AnnouncementResponse,
@@ -243,7 +243,7 @@ def announcement_group_options(
         ).where(
             CourseAssignment.professor_id == professor.id,
             CourseAssignment.course_id == course_id,
-        )
+        ).distinct()
     rows = db.execute(
         query.order_by(AcademicYear.label.desc(), StudentGroup.study_year, StudentGroup.name)
     ).all()
