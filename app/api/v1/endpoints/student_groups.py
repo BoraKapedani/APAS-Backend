@@ -145,8 +145,13 @@ def list_student_groups(
     ]
 
 
-def _eligible_students_query(academic_year_id: int, program_id: int, study_year: int):
-    return (
+def _eligible_students_query(
+    academic_year_id: int,
+    program_id: int,
+    study_year: int,
+    include_all_statuses: bool = False,
+):
+    query = (
         select(
             StudentAcademicYear.id.label("student_academic_year_id"),
             Student.id.label("student_id"),
@@ -164,9 +169,11 @@ def _eligible_students_query(academic_year_id: int, program_id: int, study_year:
             StudentAcademicYear.academic_year_id == academic_year_id,
             StudentAcademicYear.program_id == program_id,
             StudentAcademicYear.study_year == study_year,
-            StudentAcademicYear.status.in_(ELIGIBLE_STATUSES),
         )
     )
+    if not include_all_statuses:
+        query = query.where(StudentAcademicYear.status.in_(ELIGIBLE_STATUSES))
+    return query
 
 
 @router.get("/eligible-students")
@@ -199,8 +206,9 @@ def list_group_students(
 ):
     group = _get_group(db, group_id, current_user)
     rows = db.execute(
-        _eligible_students_query(group.academic_year_id, group.program_id, group.study_year)
-        .where(StudentAcademicYear.group_id == group.id)
+        _eligible_students_query(
+            group.academic_year_id, group.program_id, group.study_year, include_all_statuses=True
+        ).where(StudentAcademicYear.group_id == group.id)
         .order_by(User.full_name, Student.student_number)
     ).mappings().all()
     return [dict(row) for row in rows]
