@@ -223,3 +223,27 @@ class StudentDocument(Base):
     uploaded_by_user_id: Mapped[int] = mapped_column(ForeignKey("Users.id"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+class StudentAcademicRequest(Base):
+    __tablename__ = "StudentAcademicRequests"
+    __table_args__ = (
+        CheckConstraint(
+            "request_type IN ('ENROLLMENT_CERTIFICATE', 'TRANSCRIPT', 'STUDENT_STATUS', 'OTHER')",
+            name="CK_StudentAcademicRequests_Type",
+        ),
+        CheckConstraint(
+            "status IN ('SUBMITTED', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'COMPLETED')",
+            name="CK_StudentAcademicRequests_Status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("Students.id"), nullable=False)
+    request_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    details: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="SUBMITTED", nullable=False)
+    admin_note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("Users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.sysutcdatetime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.sysutcdatetime(), onupdate=func.sysutcdatetime(), nullable=False)
