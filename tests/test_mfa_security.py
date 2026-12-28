@@ -142,3 +142,32 @@ def test_optional_mfa_schemas_validate_password_and_code_lengths():
         MFAOptionalSetupRequest(password="")
     with pytest.raises(ValidationError):
         MFAOptionalEnableRequest(password="correct-password", code="123")
+
+def test_current_session_cannot_be_revoked_through_session_management(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import auth
+
+    current_session = SimpleNamespace(
+        token_jti_hash="current-token-hash",
+        ip_address="127.0.0.1",
+    )
+    db = SimpleNamespace(scalar=lambda statement: current_session)
+    user = SimpleNamespace(id=7)
+
+    monkeypatch.setattr(auth, "decode_access_token", lambda token: {"jti": "current-jti"})
+    monkeypatch.setattr(auth, "hash_token_identifier", lambda jti: "current-token-hash")
+
+    with pytest.raises(HTTPException) as exc_info:
+        auth.revoke_session(
+            "current-session-id",
+            request=None,
+            token="current-access-token",
+            current_user=user,
+            db=db,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "logout" in exc_info.value.detail.lower()
