@@ -584,14 +584,22 @@ def list_sessions(token: str = Depends(oauth2_scheme), current_user: User = Depe
 
 
 @router.delete("/sessions/{session_id}", response_model=LogoutResponse)
-def revoke_session(session_id: str, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    now = _now_utc_naive()
+def revoke_session(session_id: str, request: Request, token: str = Depends(oauth2_scheme), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     target_session = db.scalar(select(UserSession).where(UserSession.session_id == session_id, UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None)))
+    if target_session is None:
+        raise HTTPException(status_code=404, detail="Active session not found.")
+
+    current_payload = decode_access_token(token)
+    current_token_hash = hash_token_identifier(current_payload["jti"])
+    if hmac.compare_digest(target_session.token_jti_hash, current_token_hash):
+        raise HTTPException(status_code=409, detail="Use the logout endpoint to revoke the current session.")
+
+    now = _now_utc_naive()
     result = db.execute(update(UserSession).where(UserSession.session_id == session_id, UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None)).values(revoked_at=now))
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=404, detail="Active session not found.")
-    _audit(db, request, "session_revoked", True, current_user.id, {"revoked_session_id": session_id, "target_ip": target_session.ip_address if target_session else None})
+    _audit(db, request, "session_revoked", True, current_user.id, {"revoked_session_id": session_id, "target_ip": target_session.ip_address})
     db.commit()
     return LogoutResponse(message="Session revoked successfully.")
 
