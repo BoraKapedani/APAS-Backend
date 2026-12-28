@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import require_roles
 from app.db.session import get_db
 from app.models.academic import StudentAcademicRequest
-from app.models.entities import Student, User
+from app.models.entities import Role, Student, User
 from app.schemas.academic_requests import (
     AcademicRequestCreate,
     AcademicRequestResponse,
@@ -64,7 +64,7 @@ def list_academic_requests(
     current_user: User = Depends(require_roles("Student", "Administrator")),
 ):
     query = _request_query()
-    role = db.get(__import__("app.models.entities", fromlist=["Role"]).Role, current_user.role_id)
+    role = db.get(Role, current_user.role_id)
     if role and role.name == "Student":
         student = _student_for_user(db, current_user)
         query = query.where(StudentAcademicRequest.student_id == student.id)
@@ -115,7 +115,7 @@ def update_academic_request_status(
     if "admin_note" in payload.model_fields_set:
         item.admin_note = payload.admin_note.strip() if payload.admin_note and payload.admin_note.strip() else None
     item.reviewed_by_user_id = current_user.id
-    item.reviewed_at = datetime.utcnow()
+    item.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
     db.refresh(item)
 
