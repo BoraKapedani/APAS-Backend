@@ -245,5 +245,5 @@ class StudentAcademicRequest(Base):
     admin_note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("Users.id"), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.sysutcdatetime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.sysutcdatetime(), onupdate=func.sysutcdatetime(), nullable=False)
